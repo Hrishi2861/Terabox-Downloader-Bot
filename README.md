@@ -98,6 +98,11 @@ links or replies to normal messages in groups.
 - `/adddump USER_ID` grants permanent dump access and unlimited bot use.
 - `/remove USER_ID` deletes a premium record. Expired records are never
   removed automatically; the log chat asks the owner before removal.
+- `/access` opens the maintenance switch with On/Off buttons (the active
+  setting is marked with ✅). When it is Off, everyone except the owner —
+  including premium and dump users — receives a maintenance notice with a
+  link to the discussion group. The setting is stored in MongoDB and
+  survives restarts.
 
 When a monthly subscription ends, benefits stop immediately, the record is
 kept, and the log chat receives one notification with a copy-paste

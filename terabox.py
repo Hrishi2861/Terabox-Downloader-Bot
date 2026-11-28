@@ -48,19 +48,30 @@ aria2 = Aria2API(
         secret=""
     )
 )
-options = {
+# Options that aria2 accepts at runtime via changeGlobalOption. Download-level
+# options such as split/max-connection-per-server are NOT global and would make
+# aria2 reject the whole request, so they are passed per download instead.
+GLOBAL_ARIA2_OPTIONS = {
+    "max-concurrent-downloads": "8",
+}
+
+# Applied to every download queued through add_aria2_download().
+DOWNLOAD_ARIA2_OPTIONS = {
     "max-tries": "50",
     "retry-wait": "3",
     "continue": "true",
     "allow-overwrite": "true",
     "min-split-size": "4M",
-    "split": "10",
-    "max-concurrent-downloads": "8",
+    "split": "8",
+    "max-connection-per-server": "8",
     "connect-timeout": "30",
-    "timeout": "120"
+    "timeout": "120",
 }
 
-aria2.set_global_options(options)
+try:
+    aria2.set_global_options(GLOBAL_ARIA2_OPTIONS)
+except Exception as e:
+    logging.warning(f"Could not set aria2 global options: {e}")
 
 API_ID = os.environ.get('TELEGRAM_API', '')
 if len(API_ID) == 0:
@@ -132,6 +143,7 @@ if MONGO_URI and INDEX_CHAT_ID:
     usage_col.create_index([("user_id", 1), ("date", 1)])
     users_col = db["users"]
     users_col.create_index("user_id", unique=True)
+    settings_col = db["settings"]
     logger.info("MongoDB connected")
 else:
     mongo_client = None
@@ -140,6 +152,7 @@ else:
     premium_col = None
     usage_col = None
     users_col = None
+    settings_col = None
     INDEX_CHAT_ID = None
 
 app = Client("jetbot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
@@ -2103,6 +2116,166 @@ def _require_owner(message):
     return message.from_user is not None and message.from_user.id == OWNER_ID
 
 
+# ---------------------------------------------------------------------------
+# Bot access switch (maintenance mode)
+# ---------------------------------------------------------------------------
+MAINTENANCE_TEXT = (
+    "🛠 <b>Maintenance mode</b>\n\n"
+    "Bot is under maintenance, please be patient. "
+    "Join our Discussion group for any recent updates."
+)
+MAINTENANCE_GROUP_URL = "https://t.me/jetmirrorchatz"
+ACCESS_CALLBACK_ON = "access:on"
+ACCESS_CALLBACK_OFF = "access:off"
+
+BOT_ACCESS_ENABLED = True
+
+
+def load_bot_access():
+    """Load the persisted access switch. Defaults to ON when unset."""
+    global BOT_ACCESS_ENABLED
+    if settings_col is None:
+        return BOT_ACCESS_ENABLED
+    try:
+        doc = settings_col.find_one({"_id": "bot_access"})
+    except Exception as e:
+        logger.error(f"Could not load bot access setting: {e}")
+        return BOT_ACCESS_ENABLED
+    BOT_ACCESS_ENABLED = True if not doc else bool(doc.get("enabled", True))
+    return BOT_ACCESS_ENABLED
+
+
+def set_bot_access(enabled):
+    """Persist the access switch so it survives restarts."""
+    global BOT_ACCESS_ENABLED
+    BOT_ACCESS_ENABLED = bool(enabled)
+    if settings_col is None:
+        return BOT_ACCESS_ENABLED
+    try:
+        settings_col.update_one(
+            {"_id": "bot_access"},
+            {"$set": {"enabled": BOT_ACCESS_ENABLED, "updated_at": utcnow()}},
+            upsert=True,
+        )
+    except Exception as e:
+        logger.error(f"Could not save bot access setting: {e}")
+    return BOT_ACCESS_ENABLED
+
+
+def maintenance_keyboard():
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("💬 Join Discussion Group", url=MAINTENANCE_GROUP_URL)
+    ]])
+
+
+def build_access_keyboard():
+    on_text = "✅ On" if BOT_ACCESS_ENABLED else "On"
+    off_text = "✅ Off" if not BOT_ACCESS_ENABLED else "Off"
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(on_text, callback_data=ACCESS_CALLBACK_ON),
+        InlineKeyboardButton(off_text, callback_data=ACCESS_CALLBACK_OFF),
+    ]])
+
+
+def access_status_text():
+    if BOT_ACCESS_ENABLED:
+        state = "✅ <b>ON</b> — everyone can use the bot."
+    else:
+        state = (
+            "🚫 <b>OFF</b> — only you (the owner) can use the bot. "
+            "Premium users are blocked too."
+        )
+    return (
+        "🔐 <b>Bot access control</b>\n\n"
+        f"Status: {state}\n\n"
+        "Tap a button below to change it."
+    )
+
+
+def _private_message_filter(_, __, message):
+    chat = getattr(message, "chat", None)
+    return chat is not None and chat.type == ChatType.PRIVATE
+
+
+def _private_callback_filter(_, __, callback_query):
+    chat = getattr(getattr(callback_query, "message", None), "chat", None)
+    return chat is not None and chat.type == ChatType.PRIVATE
+
+
+private_message_filter = filters.create(_private_message_filter)
+private_callback_filter = filters.create(_private_callback_filter)
+
+
+@app.on_message(private_message_filter, group=-4)
+async def bot_access_message_guard(client, message):
+    """When access is OFF, block every non-owner in PM."""
+    if BOT_ACCESS_ENABLED:
+        return
+    user = getattr(message, "from_user", None)
+    if user is not None and user.id == OWNER_ID:
+        return
+    if getattr(message, "service", None):
+        return
+    try:
+        await message.reply_text(
+            MAINTENANCE_TEXT,
+            reply_markup=maintenance_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning(f"Could not send maintenance notice: {e}")
+    raise StopPropagation
+
+
+@app.on_callback_query(private_callback_filter, group=-4)
+async def bot_access_callback_guard(client, callback_query):
+    """When access is OFF, block every non-owner button press in PM."""
+    if BOT_ACCESS_ENABLED:
+        return
+    user = getattr(callback_query, "from_user", None)
+    if user is not None and user.id == OWNER_ID:
+        return
+    try:
+        await callback_query.answer(
+            "Bot is under maintenance, please be patient.",
+            show_alert=True,
+        )
+    except Exception as e:
+        logger.warning(f"Could not answer maintenance callback: {e}")
+    raise StopPropagation
+
+
+@app.on_message(filters.command("access"))
+async def access_cmd(client, message):
+    if not _require_owner(message):
+        return
+    await message.reply_text(
+        access_status_text(),
+        reply_markup=build_access_keyboard(),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+@app.on_callback_query(filters.regex(r"^access:(on|off)$"))
+async def access_callback(client, callback_query):
+    if callback_query.from_user.id != OWNER_ID:
+        await callback_query.answer("Owner only.", show_alert=True)
+        return
+    enabled = callback_query.data.endswith(":on")
+    set_bot_access(enabled)
+    await callback_query.answer(
+        f"Bot access is now {'ON' if enabled else 'OFF'}."
+    )
+    try:
+        await callback_query.message.edit_text(
+            access_status_text(),
+            reply_markup=build_access_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning(f"Could not update access message: {e}")
+
+
 async def handle_add_subscription(client, message, args):
     if not _require_owner(message):
         return
@@ -2702,12 +2875,12 @@ async def fetch_custom_thumb(client, user_id):
 
 def add_aria2_download(url, out_dir=None, out_name=None):
     """Queue one download in aria2 and return its download object."""
-    options = {}
+    options = dict(DOWNLOAD_ARIA2_OPTIONS)
     if out_dir:
         options["dir"] = os.path.abspath(out_dir)
     if out_name:
         options["out"] = out_name
-    return aria2.add_uris([url], options=options or None)
+    return aria2.add_uris([url], options=options)
 
 
 async def wait_for_aria2(download, url="", poll_interval=5, stuck_timeout=120):
@@ -3879,6 +4052,7 @@ def setup_command_menu():
         {"command": "adddump", "description": f"{OWNER_MENU_LABEL} — Grant permanent dump access"},
         {"command": "remove", "description": f"{OWNER_MENU_LABEL} — Remove a user's premium access"},
         {"command": "list", "description": f"{OWNER_MENU_LABEL} — List premium users"},
+        {"command": "access", "description": f"{OWNER_MENU_LABEL} — Toggle bot access (maintenance mode)"},
     ]
     _telegram_api("setMyCommands", {"commands": private_commands})
     _telegram_api(
@@ -3896,6 +4070,10 @@ def setup_command_menu():
 
 
 async def run_bot():
+    load_bot_access()
+    logger.info(
+        f"Bot access is {'ON' if BOT_ACCESS_ENABLED else 'OFF'} (maintenance mode)"
+    )
     await app.start()
     logger.info("Bot client started!")
     setup_command_menu()
