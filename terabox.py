@@ -2828,7 +2828,13 @@ def truncate_filename(name, limit=180):
     return base[:keep] + ext
 
 
-def make_status_updater(status_message, interval=15):
+# Progress edit intervals. Edits are per chat, so these stay well below
+# Telegram's limits while still feeling responsive for short files.
+DOWNLOAD_STATUS_INTERVAL = 5
+UPLOAD_STATUS_INTERVAL = 10
+
+
+def make_status_updater(status_message, interval=UPLOAD_STATUS_INTERVAL):
     state = {"last": 0.0}
 
     async def update(text):
@@ -2951,8 +2957,9 @@ async def download_with_aria2(url, status_message, user_id, first_name,
     display_name = escape(str(label or download.name))
 
     while not download.is_complete:
-        await asyncio.sleep(15)
         download.update()
+        if download.is_complete:
+            break
         progress = download.progress
         elapsed_time = datetime.now() - start_time
         elapsed_minutes, elapsed_seconds = divmod(elapsed_time.seconds, 60)
@@ -2978,17 +2985,28 @@ async def download_with_aria2(url, status_message, user_id, first_name,
         else:
             stuck_start_time = None
 
-        status_text = (
-            f"┏ ғɪʟᴇɴᴀᴍᴇ: {display_name}\n"
-            f"┠ [{'★' * int(progress / 10)}{'☆' * (10 - int(progress / 10))}] {progress:.2f}%\n"
-            f"┠ ᴘʀᴏᴄᴇssᴇᴅ: {format_size(download.completed_length)} ᴏғ {format_size(download.total_length)}\n"
-            f"┠ sᴛᴀᴛᴜs: 📥 Downloading\n"
-            f"┠ ᴇɴɢɪɴᴇ: <b><u>Aria2c v1.37.0</u></b>\n"
-            f"┠ sᴘᴇᴇᴅ: {format_size(download.download_speed)}/s\n"
-            f"┠ ᴇᴛᴀ: {download.eta} | ᴇʟᴀᴘsᴇᴅ: {elapsed_minutes}m {elapsed_seconds}s\n"
-            f"┖ ᴜsᴇʀ: <a href='tg://user?id={user_id}'>{first_name}</a> | ɪᴅ: {user_id}\n"
-        )
+        if download.total_length:
+            status_text = (
+                f"┏ ғɪʟᴇɴᴀᴍᴇ: {display_name}\n"
+                f"┠ [{'★' * int(progress / 10)}{'☆' * (10 - int(progress / 10))}] {progress:.2f}%\n"
+                f"┠ ᴘʀᴏᴄᴇssᴇᴅ: {format_size(download.completed_length)} ᴏғ {format_size(download.total_length)}\n"
+                f"┠ sᴛᴀᴛᴜs: 📥 Downloading\n"
+                f"┠ ᴇɴɢɪɴᴇ: <b><u>Aria2c v1.37.0</u></b>\n"
+                f"┠ sᴘᴇᴇᴅ: {format_size(download.download_speed)}/s\n"
+                f"┠ ᴇᴛᴀ: {download.eta} | ᴇʟᴀᴘsᴇᴅ: {elapsed_minutes}m {elapsed_seconds}s\n"
+                f"┖ ᴜsᴇʀ: <a href='tg://user?id={user_id}'>{first_name}</a> | ɪᴅ: {user_id}\n"
+            )
+        else:
+            # aria2 has not fetched the file size yet; show activity instead of
+            # a misleading "0 B of 0 B" bar on the very first update.
+            status_text = (
+                f"┏ ғɪʟᴇɴᴀᴍᴇ: {display_name}\n"
+                f"┠ sᴛᴀᴛᴜs: 📥 Starting download…\n"
+                f"┠ ᴇɴɢɪɴᴇ: <b><u>Aria2c v1.37.0</u></b>\n"
+                f"┖ ᴜsᴇʀ: <a href='tg://user?id={user_id}'>{first_name}</a> | ɪᴅ: {user_id}\n"
+            )
         await update_status_message(status_message, status_text)
+        await asyncio.sleep(DOWNLOAD_STATUS_INTERVAL)
 
     if cancelled:
         return None
