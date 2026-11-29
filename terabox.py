@@ -24,10 +24,12 @@ import glob
 import shutil
 import subprocess
 import zipfile
+from collections import deque
 from html import escape
 from flask import Flask, render_template
 from threading import Thread
 from translations import TRANSLATIONS, LANGUAGES, LANGUAGE_CODES
+from upload_pool import install_upload_pool
 
 load_dotenv('config.env', override=True)
 logging.basicConfig(
@@ -40,6 +42,9 @@ logger = logging.getLogger(__name__)
 logging.getLogger("pyrogram.session").setLevel(logging.ERROR)
 logging.getLogger("pyrogram.connection").setLevel(logging.ERROR)
 logging.getLogger("pyrogram.dispatcher").setLevel(logging.ERROR)
+
+# PyroFork hardcodes a 3-session upload pool; replace it with the configurable one.
+install_upload_pool()
 
 aria2 = Aria2API(
     Aria2Client(
@@ -2852,6 +2857,43 @@ def make_status_updater(status_message, interval=UPLOAD_STATUS_INTERVAL):
     return update
 
 
+class UploadSpeedMeter:
+    """Live upload rate for the part currently being sent.
+
+    Telegram's progress callback reports cumulative bytes for one part only, so
+    the meter resets whenever the byte count goes backwards (a new split part).
+    The rate is measured over a short sliding window to smooth part-level
+    jitter, and it deliberately ignores splitting, thumbnail and lock wait.
+    """
+
+    def __init__(self, window=5.0):
+        self.window = window
+        self.start = None
+        self.last = 0
+        self.samples = deque()
+
+    def update(self, current, now=None):
+        now = time.monotonic() if now is None else now
+
+        if self.start is None or current < self.last:
+            self.start = now
+            self.samples.clear()
+
+        self.last = current
+        self.samples.append((now, current))
+        while len(self.samples) > 2 and now - self.samples[0][0] > self.window:
+            self.samples.popleft()
+
+        # Wait for a second sample so the first status edit carries a real rate.
+        if len(self.samples) < 2:
+            return None, 0
+
+        first_time, first_bytes = self.samples[0]
+        window = now - first_time
+        speed = (current - first_bytes) / window if window > 0 else 0
+        return speed, int(now - self.start)
+
+
 def build_caption(name, user_id, first_name, extra=None):
     head = f"✨ {escape(str(name))}\n"
     if extra:
@@ -3102,8 +3144,8 @@ def split_raw_file(path, part_size, chunk_size=8 * 1024 * 1024):
 async def upload_local_file(client, message, user_id, file_path, display_name,
                             caption, status_message, custom_thumb_path=None,
                             notify=True):
-    start_time = datetime.now()
     update_status = make_status_updater(status_message)
+    speed_meter = UploadSpeedMeter()
     display_name = escape(str(display_name))
     file_size = os.path.getsize(file_path)
     user_msgs = []
@@ -3113,16 +3155,19 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
     first_name = message.from_user.first_name or "User"
 
     async def upload_progress(current, total):
+        speed, elapsed_seconds = speed_meter.update(current)
+        if speed is None:
+            return
+
         progress = (current / total) * 100 if total else 0
-        elapsed_time = datetime.now() - start_time
-        elapsed_minutes, elapsed_seconds = divmod(elapsed_time.seconds, 60)
+        elapsed_minutes, elapsed_seconds = divmod(elapsed_seconds, 60)
         await update_status(
             f"┏ ғɪʟᴇɴᴀᴍᴇ: {display_name}\n"
             f"┠ [{'★' * int(progress / 10)}{'☆' * (10 - int(progress / 10))}] {progress:.2f}%\n"
             f"┠ ᴘʀᴏᴄᴇssᴇᴅ: {format_size(current)} ᴏғ {format_size(total)}\n"
             f"┠ sᴛᴀᴛᴜs: 📤 Uploading to Telegram\n"
             f"┠ ᴇɴɢɪɴᴇ: <b><u>PyroFork v2.2.11</u></b>\n"
-            f"┠ sᴘᴇᴇᴅ: {format_size(current / elapsed_time.seconds if elapsed_time.seconds > 0 else 0)}/s\n"
+            f"┠ sᴘᴇᴇᴅ: {format_size(speed)}/s\n"
             f"┠ ᴇʟᴀᴘsᴇᴅ: {elapsed_minutes}m {elapsed_seconds}s\n"
             f"┖ ᴜsᴇʀ: <a href='tg://user?id={user_id}'>{first_name}</a> | ɪᴅ: {user_id}\n"
         )

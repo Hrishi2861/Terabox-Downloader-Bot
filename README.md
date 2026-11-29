@@ -120,6 +120,9 @@ kept, and the log chat receives one notification with a copy-paste
 - `DOWNLOAD_API`: Base URL of your Terabox download API, e.g. `http://your-server:8000` (the bot uses `/api` to detect files/folders and `/download?url=...` for single-file streams). `Str`
 - `PREMIUM_INFO_ID`: Numeric chat ID (e.g. `-1001234567890`) of the owner-only premium audit chat. It receives premium activation, renewal, removal and expiry events only. It is the only group where the bot replies, and only to the owner's `/user_info`. Leave empty to disable premium logs. `Int`
 - `TELEGRAM_MEDIA_DELAY`: Optional. Minimum seconds between Telegram media sends/copies, defaults to `1.0`. Folder uploads retry automatically on `FloodWait` instead of marking files as failed. `Float`
+- `UPLOAD_POOL_SIZE`: Optional. Media sessions opened per file upload, defaults to `8`. More sessions mean more in-flight 512 KiB parts; beyond ~8 the DC link saturates. `Int`
+- `UPLOAD_WORKERS_PER_SESSION`: Optional. Concurrent parts per session, defaults to `4`. `Int`
+- `UPLOAD_QUEUE_SIZE`: Optional. Upload prefetch queue depth, defaults to `pool × workers` (32 with the defaults). `Int`
 
 ---
 ### For farther assistance visit my support group: [**@JetMirror**](https://t.me/jetmirrorchatz).
