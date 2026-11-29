@@ -149,6 +149,10 @@ if MONGO_URI and INDEX_CHAT_ID:
     users_col = db["users"]
     users_col.create_index("user_id", unique=True)
     settings_col = db["settings"]
+    deliveries_col = db["deliveries"]
+    deliveries_col.create_index([("user_id", 1), ("active", 1)])
+    deliveries_col.create_index([("state", 1), ("delete_at", 1)])
+    deliveries_col.create_index("created_at", expireAfterSeconds=30 * 86400)
     logger.info("MongoDB connected")
 else:
     mongo_client = None
@@ -158,6 +162,7 @@ else:
     usage_col = None
     users_col = None
     settings_col = None
+    deliveries_col = None
     INDEX_CHAT_ID = None
 
 app = Client("jetbot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
@@ -704,6 +709,138 @@ async def delayed_delete(msg, delay):
         await msg.delete()
     except:
         pass
+
+
+DELIVERY_TTL_MINUTES = 10
+DELIVERY_SWEEP_SECONDS = 30
+getnow_inflight = set()
+
+
+def _delivery_msg_refs(msgs):
+    return [
+        {"chat_id": msg.chat.id, "message_id": msg.id}
+        for msg in (msgs or [])
+        if msg is not None
+    ]
+
+
+async def deactivate_previous_deliveries(client, user_id):
+    """Retire the previous GET NOW prompt so only the latest link works."""
+    if deliveries_col is None:
+        return
+    try:
+        docs = list(deliveries_col.find({"user_id": user_id, "active": True}))
+    except Exception as e:
+        logger.warning(f"Could not load previous deliveries for {user_id}: {e}")
+        return
+    for doc in docs:
+        prompt_id = doc.get("prompt_msg_id")
+        if prompt_id:
+            try:
+                await client.delete_messages(user_id, prompt_id)
+            except Exception as e:
+                logger.debug(f"Could not delete old GET NOW prompt: {e}")
+        try:
+            deliveries_col.update_one(
+                {"_id": doc["_id"]},
+                {"$set": {"active": False, "prompt_msg_id": None}},
+            )
+        except Exception as e:
+            logger.warning(f"Could not deactivate delivery {doc.get('_id')}: {e}")
+
+
+async def record_delivery(client, user_id, url, is_folder, pm_msgs, dump_msgs):
+    """Remember the last PM delivery so it can be re-sent after auto-delete."""
+    if deliveries_col is None or not pm_msgs or not dump_msgs:
+        return
+    await deactivate_previous_deliveries(client, user_id)
+    now = datetime.now(timezone.utc)
+    token = secrets.token_hex(8)
+    try:
+        deliveries_col.insert_one({
+            "_id": token,
+            "user_id": user_id,
+            "url": url,
+            "is_folder": bool(is_folder),
+            "dump_msgs": [
+                {"chat_id": DUMP_CHAT_ID, "message_id": mid}
+                for mid in dump_msgs
+            ],
+            "pm_msgs": _delivery_msg_refs(pm_msgs),
+            "delete_at": now + timedelta(minutes=DELIVERY_TTL_MINUTES),
+            "state": "scheduled",
+            "active": True,
+            "prompt_msg_id": None,
+            "created_at": now,
+        })
+        logger.info(
+            f"Recorded delivery {token} for {user_id} ({len(dump_msgs)} file(s))"
+        )
+    except Exception as e:
+        logger.warning(f"Could not record delivery for {user_id}: {e}")
+
+
+async def _delete_delivery_messages(client, pm_refs):
+    grouped = {}
+    for entry in pm_refs or []:
+        grouped.setdefault(entry["chat_id"], []).append(entry["message_id"])
+    for chat_id, ids in grouped.items():
+        try:
+            await telegram_call_with_flood_retry(
+                lambda: client.delete_messages(chat_id, ids),
+                "deleting an expired delivery",
+            )
+        except Exception as e:
+            logger.warning(f"Could not delete expired delivery messages: {e}")
+
+
+async def process_due_delivery(doc):
+    user_id = doc.get("user_id")
+    await _delete_delivery_messages(app, doc.get("pm_msgs"))
+    updates = {"state": "deleted", "pm_msgs": []}
+    if doc.get("active") and doc.get("dump_msgs") and user_id:
+        text_key = "previous_deleted_folder" if doc.get("is_folder") else "previous_deleted"
+        try:
+            prompt = await telegram_call_with_flood_retry(
+                lambda: app.send_message(
+                    user_id,
+                    t(user_id, text_key),
+                    reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton(
+                            t(user_id, "btn_get_now"),
+                            callback_data=f"getnow:{doc['_id']}",
+                        )
+                    ]]),
+                    parse_mode=None,
+                ),
+                "sending the GET NOW prompt",
+            )
+            updates.update({"state": "prompted", "prompt_msg_id": prompt.id})
+        except Exception as e:
+            logger.warning(f"Could not send GET NOW prompt to {user_id}: {e}")
+            updates["active"] = False
+    if deliveries_col is not None:
+        try:
+            deliveries_col.update_one({"_id": doc["_id"]}, {"$set": updates})
+        except Exception as e:
+            logger.warning(f"Could not update delivery {doc.get('_id')}: {e}")
+
+
+async def delivery_sweeper():
+    while True:
+        try:
+            if deliveries_col is not None:
+                now = datetime.now(timezone.utc)
+                due = list(deliveries_col.find({
+                    "state": "scheduled",
+                    "delete_at": {"$lte": now},
+                }))
+                for doc in due:
+                    await process_due_delivery(doc)
+        except Exception as e:
+            logger.exception(f"Delivery sweeper failed: {e}")
+        await asyncio.sleep(DELIVERY_SWEEP_SECONDS)
+
 
 def build_search_query(keywords):
     return {
@@ -3154,6 +3291,8 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
     display_name = escape(str(display_name))
     file_size = os.path.getsize(file_path)
     user_msgs = []
+    pm_msgs = []
+    dump_msgs = []
     delivered_to_custom = False
     dest_copy_failed = False
     custom_dest = get_user_setting(user_id, "leech_destination")
@@ -3213,6 +3352,16 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
                 dest_copy_failed = True
                 return msg
         return await copy_to_user(sent)
+
+    async def deliver_and_track(sent):
+        """Upload id for GET NOW plus the PM copy for the 10-minute timer."""
+        dump_msgs.append(sent.id)
+        msg = await deliver(sent)
+        if msg:
+            user_msgs.append(msg)
+            if not delivered_to_custom:
+                pm_msgs.append(msg)
+        return msg
 
     async def send_video_file(path, part_caption):
         duration, width, height = await get_video_metadata(path)
@@ -3277,9 +3426,7 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
                     f"📤 Uploading part {i + 1}/{len(split_files)}\n{os.path.basename(part)}"
                 )
                 sent = await send_video_file(part, part_caption)
-                msg = await deliver(sent)
-                if msg:
-                    user_msgs.append(msg)
+                await deliver_and_track(sent)
                 try:
                     os.remove(part)
                 except Exception:
@@ -3295,15 +3442,11 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
     elif is_video_file(file_path):
         await update_status.force(f"📤 Uploading {display_name}\nSize: {format_size(file_size)}")
         sent = await send_video_file(file_path, caption)
-        msg = await deliver(sent)
-        if msg:
-            user_msgs.append(msg)
+        await deliver_and_track(sent)
     elif is_image_file(file_path) and file_size <= PHOTO_MAX_SIZE:
         await update_status.force(f"🖼️ Uploading {display_name}\nSize: {format_size(file_size)}")
         sent = await send_photo_file(file_path, caption)
-        msg = await deliver(sent)
-        if msg:
-            user_msgs.append(msg)
+        await deliver_and_track(sent)
     else:
         if file_size > SPLIT_SIZE:
             parts = split_raw_file(file_path, SPLIT_SIZE)
@@ -3314,9 +3457,7 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
                         f"📤 Uploading part {i + 1}/{len(parts)}\n{os.path.basename(part)}"
                     )
                     sent = await send_document_file(part, part_caption)
-                    msg = await deliver(sent)
-                    if msg:
-                        user_msgs.append(msg)
+                    await deliver_and_track(sent)
             finally:
                 for part in parts:
                     try:
@@ -3326,9 +3467,7 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
         else:
             await update_status.force(f"📤 Uploading {display_name}\nSize: {format_size(file_size)}")
             sent = await send_document_file(file_path, caption)
-            msg = await deliver(sent)
-            if msg:
-                user_msgs.append(msg)
+            await deliver_and_track(sent)
 
     if notify:
         if delivered_to_custom:
@@ -3368,6 +3507,8 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
 
     return {
         "user_msgs": user_msgs,
+        "pm_msgs": pm_msgs,
+        "dump_msgs": dump_msgs,
         "delivered_to_custom": delivered_to_custom,
         "dest_copy_failed": dest_copy_failed,
     }
@@ -3470,7 +3611,8 @@ async def process_folder_single(client, message, user_id, info, status_message):
     files, skipped = _split_folder_files(info)
     if not files:
         await message.reply_text(t(user_id, "folder_empty"))
-        return {"sent": 0, "failed": 0, "delivered": False}
+        return {"sent": 0, "failed": 0, "delivered": False,
+                "user_msgs": [], "pm_msgs": [], "dump_msgs": []}
 
     total = len(files)
     first_name = message.from_user.first_name or "User"
@@ -3480,6 +3622,8 @@ async def process_folder_single(client, message, user_id, info, status_message):
     thumb_path = await fetch_custom_thumb(client, user_id)
     sent = failed = 0
     user_msgs = []
+    pm_msgs = []
+    dump_msgs = []
     delivered = False
     dest_failed = False
     used_paths = set()
@@ -3559,6 +3703,8 @@ async def process_folder_single(client, message, user_id, info, status_message):
 
             sent += 1
             user_msgs.extend(result.get("user_msgs") or [])
+            pm_msgs.extend(result.get("pm_msgs") or [])
+            dump_msgs.extend(result.get("dump_msgs") or [])
             delivered = delivered or result.get("delivered_to_custom", False)
             dest_failed = dest_failed or result.get("dest_copy_failed", False)
             await update_status_message(
@@ -3593,6 +3739,9 @@ async def process_folder_single(client, message, user_id, info, status_message):
         "sent": sent,
         "failed": failed,
         "delivered": delivered or bool(user_msgs),
+        "user_msgs": user_msgs,
+        "pm_msgs": pm_msgs,
+        "dump_msgs": dump_msgs,
     }
 
 
@@ -3711,6 +3860,8 @@ async def process_folder_zip(client, message, user_id, info, status_message):
     used_paths = set()
     parts = []
     user_msgs = []
+    pm_msgs = []
+    dump_msgs = []
     delivered = False
     dest_failed = False
     tasks = []
@@ -3824,6 +3975,8 @@ async def process_folder_zip(client, message, user_id, info, status_message):
                     custom_thumb_path=thumb_path, notify=False,
                 )
                 user_msgs.extend(result.get("user_msgs") or [])
+                pm_msgs.extend(result.get("pm_msgs") or [])
+                dump_msgs.extend(result.get("dump_msgs") or [])
                 delivered = delivered or result.get("delivered_to_custom", False)
                 dest_failed = dest_failed or result.get("dest_copy_failed", False)
         finally:
@@ -3848,6 +4001,9 @@ async def process_folder_zip(client, message, user_id, info, status_message):
             "sent": len(user_msgs),
             "failed": failed,
             "delivered": delivered or bool(user_msgs),
+            "user_msgs": user_msgs,
+            "pm_msgs": pm_msgs,
+            "dump_msgs": dump_msgs,
         }
     finally:
         for task in tasks:
@@ -3865,6 +4021,111 @@ async def process_folder_zip(client, message, user_id, info, status_message):
             os.remove(archive_path)
         except Exception:
             pass
+
+
+@app.on_callback_query(filters.regex(r"^getnow:"))
+async def get_now_callback(client, callback_query):
+    """Re-send the last delivery from the dump after its PM copy expired."""
+    user_id = callback_query.from_user.id
+    token = callback_query.data.split(":", 1)[1]
+
+    if deliveries_col is None:
+        await callback_query.answer(t(user_id, "get_now_unavailable"), show_alert=True)
+        return
+
+    try:
+        doc = deliveries_col.find_one({"_id": token})
+    except Exception as e:
+        logger.warning(f"GET NOW lookup failed: {e}")
+        doc = None
+
+    if (
+        not doc
+        or doc.get("user_id") != user_id
+        or not doc.get("active")
+        or doc.get("state") not in ("prompted", "deleted")
+    ):
+        await callback_query.answer(t(user_id, "get_now_unavailable"), show_alert=True)
+        return
+
+    dump_msgs = doc.get("dump_msgs") or []
+    if not dump_msgs:
+        await callback_query.answer(t(user_id, "get_now_unavailable"), show_alert=True)
+        return
+
+    if user_id in getnow_inflight:
+        await callback_query.answer(t(user_id, "get_now_sending"))
+        return
+
+    getnow_inflight.add(user_id)
+    try:
+        await callback_query.answer(t(user_id, "get_now_sending"))
+
+        prompt_id = doc.get("prompt_msg_id")
+        if prompt_id:
+            try:
+                await client.delete_messages(user_id, prompt_id)
+            except Exception:
+                pass
+
+        status = None
+        try:
+            status = await client.send_message(user_id, t(user_id, "get_now_sending"))
+        except Exception as e:
+            logger.warning(f"Could not send GET NOW status: {e}")
+
+        pm_msgs = []
+        total = len(dump_msgs)
+        for i, entry in enumerate(dump_msgs, 1):
+            try:
+                source = await client.get_messages(entry["chat_id"], entry["message_id"])
+                if not source or getattr(source, "empty", False):
+                    continue
+                copied = await telegram_call_with_flood_retry(
+                    lambda: source.copy(user_id, has_spoiler=True),
+                    f"re-sending GET NOW media {i}/{total}",
+                    paced=True,
+                )
+                if copied:
+                    pm_msgs.append(copied)
+            except Exception as e:
+                logger.warning(
+                    f"GET NOW resend {i}/{total} failed for {user_id}: {e}"
+                )
+            if status:
+                try:
+                    await status.edit_text(
+                        t(user_id, "get_now_progress", current=i, total=total),
+                        parse_mode=None,
+                    )
+                except Exception:
+                    pass
+
+        if status:
+            try:
+                await status.delete()
+            except Exception:
+                pass
+
+        if not pm_msgs:
+            deliveries_col.update_one(
+                {"_id": token},
+                {"$set": {"active": False, "state": "deleted"}},
+            )
+            await client.send_message(user_id, t(user_id, "get_now_unavailable"))
+            return
+
+        now = datetime.now(timezone.utc)
+        deliveries_col.update_one({"_id": token}, {"$set": {
+            "pm_msgs": _delivery_msg_refs(pm_msgs),
+            "delete_at": now + timedelta(minutes=DELIVERY_TTL_MINUTES),
+            "state": "scheduled",
+            "prompt_msg_id": None,
+            "created_at": now,
+        }})
+        logger.info(f"GET NOW re-sent {len(pm_msgs)}/{total} file(s) to {user_id}")
+    finally:
+        getnow_inflight.discard(user_id)
 
 
 @app.on_message(filters.text)
@@ -3934,6 +4195,9 @@ async def handle_message(client: Client, message: Message):
         reason = str(info.get("message") or t(user_id, "download_failed"))
         await message.reply_text(reason[:3500], parse_mode=None)
         return
+
+    # A new valid link supersedes the previous GET NOW prompt.
+    await deactivate_previous_deliveries(client, user_id)
 
     if info.get("isdir") is True:
         privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
@@ -4008,6 +4272,12 @@ async def handle_message(client: Client, message: Message):
         else:
             if reserved_day and not (folder_result or {}).get("delivered"):
                 refund_daily_usage(user_id, "folder", reserved_day)
+            if folder_result and folder_result.get("pm_msgs"):
+                await record_delivery(
+                    client, user_id, url, True,
+                    folder_result.get("pm_msgs") or [],
+                    folder_result.get("dump_msgs") or [],
+                )
     else:
         privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
         reserved_day = None
@@ -4045,8 +4315,15 @@ async def handle_message(client: Client, message: Message):
             if reserved_day:
                 refund_daily_usage(user_id, "terabox", reserved_day)
             await message.reply_text(t(user_id, "download_failed"))
-        elif reserved_day:
-            await send_quota_note(client, message, user_id, "terabox")
+        else:
+            if reserved_day:
+                await send_quota_note(client, message, user_id, "terabox")
+            if result.get("pm_msgs"):
+                await record_delivery(
+                    client, user_id, url, False,
+                    result.get("pm_msgs") or [],
+                    result.get("dump_msgs") or [],
+                )
 
     try:
         await status_message.delete()
@@ -4157,6 +4434,7 @@ async def run_bot():
     logger.info("Bot client started!")
     setup_command_menu()
     asyncio.create_task(premium_expiry_monitor())
+    asyncio.create_task(delivery_sweeper())
     await idle()
     await app.stop()
 

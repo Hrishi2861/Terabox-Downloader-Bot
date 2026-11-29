@@ -71,6 +71,12 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   hidden — captions remain visible. Telegram renders spoilers for photos,
   videos and animations; plain documents accept the flag but clients
   usually ignore it.
+- Ten minutes after a leech delivery, when the PM copies are auto-deleted,
+  the bot sends a **GET NOW** prompt with the same media behind a button.
+  The media is re-copied from `DUMP_CHAT_ID` (no re-download and no quota
+  use), keeps the spoiler, and gets a fresh 10-minute timer. Only the most
+  recent link has a working prompt; sending another link deletes it. The
+  prompt is persisted in MongoDB, so it still appears if the bot restarts.
 - Folder links are detected automatically. Every Terabox link is preflighted
   against the download API's `/api` endpoint: single-file links stream from
   `/download` exactly as before, while folder links are expanded and all

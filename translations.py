@@ -1027,6 +1027,159 @@ EXTRA_TRANSLATIONS["de"] = {
 for _code, _extra in EXTRA_TRANSLATIONS.items():
     TRANSLATIONS[_code].update(_extra)
 
+# GET NOW prompt shown after the 10-minute auto-delete.
+GET_NOW_TRANSLATIONS = {
+    "en": {
+        "previous_deleted": (
+            "🗑 Your previous file was deleted after 10 minutes.\n"
+            "Want it again? Press the button below 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 Your previous files were deleted after 10 minutes.\n"
+            "Want them again? Press the button below 👇"
+        ),
+        "btn_get_now": "👉  GET NOW  👈",
+        "get_now_sending": "📤 Sending your file(s) again...",
+        "get_now_progress": "📤 Re-sending {current}/{total}...",
+        "get_now_unavailable": (
+            "❌ That file is no longer available. Please send the link again."
+        ),
+    },
+    "hi": {
+        "previous_deleted": (
+            "🗑 आपकी पिछली फ़ाइल 10 मिनट बाद हटा दी गई थी।\n"
+            "फिर से चाहिए? नीचे दिए बटन को दबाएँ 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 आपकी पिछली फ़ाइलें 10 मिनट बाद हटा दी गई थीं।\n"
+            "फिर से चाहिए? नीचे दिए बटन को दबाएँ 👇"
+        ),
+    },
+    "mr": {
+        "previous_deleted": (
+            "🗑 तुमची मागील फाइल 10 मिनिटांनंतर हटवली गेली.\n"
+            "पुन्हा हवी आहे? खालील बटण दाबा 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 तुमच्या मागील फाइली 10 मिनिटांनंतर हटवल्या गेल्या.\n"
+            "पुन्हा हव्या आहेत? खालील बटण दाबा 👇"
+        ),
+    },
+    "bn": {
+        "previous_deleted": (
+            "🗑 আপনার আগের ফাইলটি ১০ মিনিট পরে মুছে ফেলা হয়েছে।\n"
+            "আবার চান? নিচের বোতামে চাপ দিন 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 আপনার আগের ফাইলগুলো ১০ মিনিট পরে মুছে ফেলা হয়েছে।\n"
+            "আবার চান? নিচের বোতামে চাপ দিন 👇"
+        ),
+    },
+    "ta": {
+        "previous_deleted": (
+            "🗑 உங்கள் முந்தைய கோப்பு 10 நிமிடங்களுக்குப் பிறகு நீக்கப்பட்டது.\n"
+            "மீண்டும் வேண்டுமா? கீழே உள்ள பொத்தானை அழுத்தவும் 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 உங்கள் முந்தைய கோப்புகள் 10 நிமிடங்களுக்குப் பிறகு நீக்கப்பட்டன.\n"
+            "மீண்டும் வேண்டுமா? கீழே உள்ள பொத்தானை அழுத்தவும் 👇"
+        ),
+    },
+    "te": {
+        "previous_deleted": (
+            "🗑 మీ మునుపటి ఫైల్ 10 నిమిషాల తర్వాత తొలగించబడింది.\n"
+            "మళ్లీ కావాలా? క్రింది బటన్‌ను నొక్కండి 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 మీ మునుపటి ఫైల్‌లు 10 నిమిషాల తర్వాత తొలగించబడ్డాయి.\n"
+            "మళ్లీ కావాలా? క్రింది బటన్‌ను నొక్కండి 👇"
+        ),
+    },
+    "kn": {
+        "previous_deleted": (
+            "🗑 ನಿಮ್ಮ ಹಿಂದಿನ ಫೈಲ್ 10 ನಿಮಿಷಗಳ ನಂತರ ಅಳಿಸಲಾಗಿದೆ.\n"
+            "ಮತ್ತೆ ಬೇಕೇ? ಕೆಳಗಿನ ಬಟನ್ ಒತ್ತಿರಿ 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 ನಿಮ್ಮ ಹಿಂದಿನ ಫೈಲ್‌ಗಳನ್ನು 10 ನಿಮಿಷಗಳ ನಂತರ ಅಳಿಸಲಾಗಿದೆ.\n"
+            "ಮತ್ತೆ ಬೇಕೇ? ಕೆಳಗಿನ ಬಟನ್ ಒತ್ತಿರಿ 👇"
+        ),
+    },
+    "ml": {
+        "previous_deleted": (
+            "🗑 നിങ്ങളുടെ മുൻ ഫയൽ 10 മിനിറ്റിന് ശേഷം ഇല്ലാതാക്കി.\n"
+            "വീണ്ടും വേണോ? താഴെയുള്ള ബട്ടൺ അമർത്തുക 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 നിങ്ങളുടെ മുൻ ഫയലുകൾ 10 മിനിറ്റിന് ശേഷം ഇല്ലാതാക്കി.\n"
+            "വീണ്ടും വേണോ? താഴെയുള്ള ബട്ടൺ അമർത്തുക 👇"
+        ),
+    },
+    "ur": {
+        "previous_deleted": (
+            "🗑 آپ کی پچھلی فائل 10 منٹ بعد حذف کر دی گئی۔\n"
+            "دوبارہ چاہیے؟ نیچے دیا گیا بٹن دبائیں 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 آپ کی پچھلی فائلیں 10 منٹ بعد حذف کر دی گئیں۔\n"
+            "دوبارہ چاہیے؟ نیچے دیا گیا بٹن دبائیں 👇"
+        ),
+    },
+    "pa": {
+        "previous_deleted": (
+            "🗑 ਤੁਹਾਡੀ ਪਿਛਲੀ ਫਾਈਲ 10 ਮਿੰਟ ਬਾਅਦ ਹਟਾ ਦਿੱਤੀ ਗਈ ਸੀ।\n"
+            "ਦੁਬਾਰਾ ਚਾਹੀਦੀ ਹੈ? ਹੇਠਾਂ ਦਿੱਤਾ ਬਟਨ ਦਬਾਓ 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 ਤੁਹਾਡੀਆਂ ਪਿਛਲੀਆਂ ਫਾਈਲਾਂ 10 ਮਿੰਟ ਬਾਅਦ ਹਟਾ ਦਿੱਤੀਆਂ ਗਈਆਂ ਸਨ।\n"
+            "ਦੁਬਾਰਾ ਚਾਹੀਦੀਆਂ ਹਨ? ਹੇਠਾਂ ਦਿੱਤਾ ਬਟਨ ਦਬਾਓ 👇"
+        ),
+    },
+    "gu": {
+        "previous_deleted": (
+            "🗑 તમારી પાછલી ફાઇલ 10 મિનિટ પછી ડિલીટ કરવામાં આવી હતી.\n"
+            "ફરીથી જોઈએ છે? નીચેનું બટન દબાવો 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 તમારી પાછલી ફાઇલો 10 મિનિટ પછી ડિલીટ કરવામાં આવી હતી.\n"
+            "ફરીથી જોઈએ છે? નીચેનું બટન દબાવો 👇"
+        ),
+    },
+    "es": {
+        "previous_deleted": (
+            "🗑 Tu archivo anterior se eliminó después de 10 minutos.\n"
+            "¿Lo quieres de nuevo? Pulsa el botón de abajo 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 Tus archivos anteriores se eliminaron después de 10 minutos.\n"
+            "¿Los quieres de nuevo? Pulsa el botón de abajo 👇"
+        ),
+    },
+    "fr": {
+        "previous_deleted": (
+            "🗑 Votre fichier précédent a été supprimé après 10 minutes.\n"
+            "Vous le voulez encore ? Appuyez sur le bouton ci-dessous 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 Vos fichiers précédents ont été supprimés après 10 minutes.\n"
+            "Vous les voulez encore ? Appuyez sur le bouton ci-dessous 👇"
+        ),
+    },
+    "de": {
+        "previous_deleted": (
+            "🗑 Deine vorherige Datei wurde nach 10 Minuten gelöscht.\n"
+            "Möchtest du sie erneut? Drücke die Schaltfläche unten 👇"
+        ),
+        "previous_deleted_folder": (
+            "🗑 Deine vorherigen Dateien wurden nach 10 Minuten gelöscht.\n"
+            "Möchtest du sie erneut? Drücke die Schaltfläche unten 👇"
+        ),
+    },
+}
+
+for _code, _extra in GET_NOW_TRANSLATIONS.items():
+    TRANSLATIONS.setdefault(_code, {}).update(_extra)
+
 # Hint shown in the /start welcome message pointing users to settings.
 WELCOME_SETTINGS_HINTS = {
     "en": "🌐 Send /user_settings anytime to change your language and more.",
