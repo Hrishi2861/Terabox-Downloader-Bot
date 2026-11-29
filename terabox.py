@@ -1757,7 +1757,12 @@ async def random_video(client: Client, message: Message):
 
     doc = result[0]
     try:
-        user_msg = await client.copy_message(message.chat.id, doc["chat_id"], doc["message_id"], caption="")
+        source = await client.get_messages(doc["chat_id"], doc["message_id"])
+        user_msg = await source.copy(
+            message.chat.id,
+            caption="",
+            has_spoiler=message.chat.type == ChatType.PRIVATE,
+        )
     except Exception as e:
         logger.error(f"Random delivery failed for {user_id}: {e}")
         if reserved_day:
@@ -1959,11 +1964,11 @@ async def search_callback(client: Client, callback_query):
             t(callback_query.from_user.id, "search_sending")
         )
         try:
-            user_msg = await client.copy_message(
+            source = await client.get_messages(doc["chat_id"], doc["message_id"])
+            user_msg = await source.copy(
                 callback_query.message.chat.id,
-                doc["chat_id"],
-                doc["message_id"],
-                caption=""
+                caption="",
+                has_spoiler=callback_query.message.chat.type == ChatType.PRIVATE,
             )
         except Exception as e:
             logger.error(f"Failed to send searched file {message_id}: {e}")
@@ -3172,6 +3177,25 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
             f"┖ ᴜsᴇʀ: <a href='tg://user?id={user_id}'>{first_name}</a> | ɪᴅ: {user_id}\n"
         )
 
+    async def copy_to_user(sent):
+        """Copy the uploaded message to the user, spoiling the media only.
+
+        The dump copy is never spoilered, and ``has_spoiler`` affects the
+        media itself while the caption stays visible.  ``get_messages`` is
+        what ``copy_message`` already did internally, so this adds no round
+        trip; it also gives the bot a file id it can re-send when the upload
+        was made by the user session.
+        """
+        source = await client.get_messages(DUMP_CHAT_ID, sent.id)
+        return await telegram_call_with_flood_retry(
+            lambda: source.copy(
+                message.chat.id,
+                has_spoiler=message.chat.type == ChatType.PRIVATE,
+            ),
+            f"copying {display_name} to the user chat",
+            paced=True,
+        )
+
     async def deliver(sent):
         nonlocal delivered_to_custom, dest_copy_failed
         if custom_dest:
@@ -3185,18 +3209,10 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
                 return msg
             except Exception as e:
                 logger.error(f"Could not copy to custom destination {custom_dest}: {e}")
-                msg = await telegram_call_with_flood_retry(
-                    lambda: client.copy_message(message.chat.id, DUMP_CHAT_ID, sent.id),
-                    f"copying {display_name} to the user chat",
-                    paced=True,
-                )
+                msg = await copy_to_user(sent)
                 dest_copy_failed = True
                 return msg
-        return await telegram_call_with_flood_retry(
-            lambda: client.copy_message(message.chat.id, DUMP_CHAT_ID, sent.id),
-            f"copying {display_name} to the user chat",
-            paced=True,
-        )
+        return await copy_to_user(sent)
 
     async def send_video_file(path, part_caption):
         duration, width, height = await get_video_metadata(path)

@@ -65,6 +65,12 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   - **Folder Settings:** choose how folder links are delivered. **📄 Single
     files** (the default) sends every file separately; **🗜️ Zipped** packs
     the folder into an archive. The choice is saved per user.
+- Media delivered to a user's private chat is sent with a **spoiler**, so
+  the photo/video is blurred until tapped. The copy in `DUMP_CHAT_ID` and
+  any custom leech destination stay unspoiled, and only the media is
+  hidden — captions remain visible. Telegram renders spoilers for photos,
+  videos and animations; plain documents accept the flag but clients
+  usually ignore it.
 - Folder links are detected automatically. Every Terabox link is preflighted
   against the download API's `/api` endpoint: single-file links stream from
   `/download` exactly as before, while folder links are expanded and all
