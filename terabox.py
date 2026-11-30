@@ -4192,7 +4192,25 @@ async def handle_message(client: Client, message: Message):
             await status_message.delete()
         except Exception:
             pass
-        reason = str(info.get("message") or t(user_id, "download_failed"))
+        raw_reason = str(info.get("message") or "")
+        logger.warning(f"Link preflight failed for {url}: {raw_reason}")
+        # Never surface raw transport errors (curl/libcurl text, stack traces)
+        # to users; map them to a friendly retry message.
+        lower = raw_reason.lower()
+        if (
+            "getaddrinfo" in lower
+            or "curl:" in lower
+            or "failed to perform" in lower
+            or "timed out" in lower
+            or "timeout" in lower
+            or "connection" in lower
+            or "traceback" in lower
+        ):
+            reason = t(user_id, "api_busy")
+        elif raw_reason and len(raw_reason) <= 300 and "\n" not in raw_reason:
+            reason = raw_reason
+        else:
+            reason = t(user_id, "download_failed")
         await message.reply_text(reason[:3500], parse_mode=None)
         return
 

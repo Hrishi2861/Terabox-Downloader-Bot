@@ -1180,6 +1180,28 @@ GET_NOW_TRANSLATIONS = {
 for _code, _extra in GET_NOW_TRANSLATIONS.items():
     TRANSLATIONS.setdefault(_code, {}).update(_extra)
 
+# Shown when the download API is temporarily unreachable / overloaded.
+API_BUSY_TRANSLATIONS = {
+    "en": "⚠️ The download service is busy right now. Please try again in a minute.",
+    "hi": "⚠️ डाउनलोड सेवा अभी व्यस्त है। कृपया एक मिनट बाद फिर कोशिश करें।",
+    "mr": "⚠️ डाउनलोड सेवा सध्या व्यस्त आहे. कृपया एका मिनिटानंतर पुन्हा प्रयत्न करा.",
+    "bn": "⚠️ ডাউনলোড পরিষেবা এখন ব্যস্ত। অনুগ্রহ করে এক মিনিট পরে আবার চেষ্টা করুন।",
+    "ta": "⚠️ பதிவிறக்கச் சேவை இப்போது பிஸியாக உள்ளது. ஒரு நிமிடம் கழித்து மீண்டும் முயற்சிக்கவும்.",
+    "te": "⚠️ డౌన్‌లోడ్ సేవ ఇప్పుడు బిజీగా ఉంది. దయచేసి ఒక నిమిషం తర్వాత మళ్లీ ప్రయత్నించండి.",
+    "kn": "⚠️ ಡೌನ್‌ಲೋಡ್ ಸೇವೆ ಈಗ ಬಿಜಿಯಾಗಿದೆ. ದಯವಿಟ್ಟು ಒಂದು ನಿಮಿಷದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "ml": "⚠️ ഡൗൺലോഡ് സേവനം ഇപ്പോൾ തിരക്കിലാണ്. ഒരു മിനിറ്റ് കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക.",
+    "ur": "⚠️ ڈاؤن لوڈ سروس اس وقت مصروف ہے۔ براہ کرم ایک منٹ بعد دوبارہ کوشش کریں۔",
+    "pa": "⚠️ ਡਾਊਨਲੋਡ ਸੇਵਾ ਇਸ ਸਮੇਂ ਰੁੱਝੀ ਹੋਈ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਇੱਕ ਮਿੰਟ ਬਾਅਦ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "gu": "⚠️ ડાઉનલોડ સેવા હાલમાં વ્યસ્ત છે. કૃપા કરીને એક મિનિટ પછી ફરી પ્રયાસ કરો.",
+    "es": "⚠️ El servicio de descarga está ocupado ahora. Inténtalo de nuevo en un minuto.",
+    "fr": "⚠️ Le service de téléchargement est occupé. Réessayez dans une minute.",
+    "de": "⚠️ Der Download-Dienst ist gerade ausgelastet. Bitte versuche es in einer Minute erneut.",
+    "it": "⚠️ Il servizio di download è occupato. Riprova tra un minuto.",
+    "ja": "⚠️ ダウンロードサービスが混み合っています。1分後にもう一度お試しください。",
+    "ko": "⚠️ 다운로드 서비스가 현재 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+    "zh": "⚠️ 下载服务当前繁忙，请稍后再试。",
+}
+
 # Hint shown in the /start welcome message pointing users to settings.
 WELCOME_SETTINGS_HINTS = {
     "en": "🌐 Send /user_settings anytime to change your language and more.",
@@ -2034,3 +2056,7 @@ for _code, _extra in PLAN_TRANSLATIONS.items():
 
 
 
+
+# Applied last so the extra languages (it/ja/ko/zh) keep the key too.
+for _code, _text in API_BUSY_TRANSLATIONS.items():
+    TRANSLATIONS.setdefault(_code, {})["api_busy"] = _text
