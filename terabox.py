@@ -819,7 +819,9 @@ async def delayed_delete(msg, delay):
 
 
 DELIVERY_TTL_MINUTES = 10
-DELIVERY_SWEEP_SECONDS = 30
+# Files re-sent from a GET NOW button are available for one minute only.
+GETNOW_TTL_MINUTES = 1
+DELIVERY_SWEEP_SECONDS = 5
 getnow_inflight = set()
 
 
@@ -875,6 +877,7 @@ async def record_delivery(client, user_id, url, is_folder, pm_msgs, dump_msgs):
             ],
             "pm_msgs": _delivery_msg_refs(pm_msgs),
             "delete_at": now + timedelta(minutes=DELIVERY_TTL_MINUTES),
+            "ttl_minutes": DELIVERY_TTL_MINUTES,
             "state": "scheduled",
             "active": True,
             "prompt_msg_id": None,
@@ -906,7 +909,18 @@ async def process_due_delivery(doc):
     await _delete_delivery_messages(app, doc.get("pm_msgs"))
     updates = {"state": "deleted", "pm_msgs": []}
     if doc.get("active") and doc.get("dump_msgs") and user_id:
-        text_key = "previous_deleted_folder" if doc.get("is_folder") else "previous_deleted"
+        if doc.get("ttl_minutes", DELIVERY_TTL_MINUTES) == GETNOW_TTL_MINUTES:
+            text_key = (
+                "previous_deleted_folder_1min"
+                if doc.get("is_folder")
+                else "previous_deleted_1min"
+            )
+        else:
+            text_key = (
+                "previous_deleted_folder"
+                if doc.get("is_folder")
+                else "previous_deleted"
+            )
         try:
             prompt = await telegram_call_with_flood_retry(
                 lambda: app.send_message(
@@ -4222,15 +4236,38 @@ async def get_now_callback(client, callback_query):
             await client.send_message(user_id, t(user_id, "get_now_unavailable"))
             return
 
+        sent_count = len(pm_msgs)
+        validity_key = (
+            "get_now_validity" if sent_count == 1 else "get_now_validity_folder"
+        )
+        try:
+            notice = await telegram_call_with_flood_retry(
+                lambda: client.send_message(
+                    user_id, t(user_id, validity_key), parse_mode=None
+                ),
+                "sending the GET NOW validity notice",
+            )
+            if notice:
+                # Track the notice with the media so the sweeper deletes it too.
+                pm_msgs.append(notice)
+        except Exception as e:
+            logger.warning(
+                f"Could not send GET NOW validity notice to {user_id}: {e}"
+            )
+
         now = datetime.now(timezone.utc)
         deliveries_col.update_one({"_id": token}, {"$set": {
             "pm_msgs": _delivery_msg_refs(pm_msgs),
-            "delete_at": now + timedelta(minutes=DELIVERY_TTL_MINUTES),
+            "delete_at": now + timedelta(minutes=GETNOW_TTL_MINUTES),
+            "ttl_minutes": GETNOW_TTL_MINUTES,
             "state": "scheduled",
             "prompt_msg_id": None,
             "created_at": now,
         }})
-        logger.info(f"GET NOW re-sent {len(pm_msgs)}/{total} file(s) to {user_id}")
+        logger.info(
+            f"GET NOW re-sent {sent_count}/{total} file(s) to {user_id}; "
+            f"auto-delete in {GETNOW_TTL_MINUTES} min"
+        )
     finally:
         getnow_inflight.discard(user_id)
 

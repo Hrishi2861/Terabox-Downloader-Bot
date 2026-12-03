@@ -1044,6 +1044,20 @@ GET_NOW_TRANSLATIONS = {
         "get_now_unavailable": (
             "❌ That file is no longer available. Please send the link again."
         ),
+        "get_now_validity": (
+            "⚠️ This file is only valid for 1min. Forward immediately."
+        ),
+        "get_now_validity_folder": (
+            "⚠️ These files are only valid for 1min. Forward immediately."
+        ),
+        "previous_deleted_1min": (
+            "🗑 Your previous file was deleted after 1 minute.\n"
+            "Want it again? Press the button below 👇"
+        ),
+        "previous_deleted_folder_1min": (
+            "🗑 Your previous files were deleted after 1 minute.\n"
+            "Want them again? Press the button below 👇"
+        ),
     },
     "hi": {
         "previous_deleted": (

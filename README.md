@@ -74,9 +74,11 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
 - Ten minutes after a leech delivery, when the PM copies are auto-deleted,
   the bot sends a **GET NOW** prompt with the same media behind a button.
   The media is re-copied from `DUMP_CHAT_ID` (no re-download and no quota
-  use), keeps the spoiler, and gets a fresh 10-minute timer. Only the most
-  recent link has a working prompt; sending another link deletes it. The
-  prompt is persisted in MongoDB, so it still appears if the bot restarts.
+  use), keeps the spoiler, and is available for **1 minute only**. A notice
+  is sent with the re-sent media: “This file is only valid for 1min. Forward
+  immediately.” (pluralised for folders). Only the most recent link has a
+  working prompt; sending another link deletes it. The prompt is persisted
+  in MongoDB, so it still appears if the bot restarts.
 - When `LINK_LOG_ID` is set, the bot reports every handled Terabox link to
   that group/channel after delivery. Each entry contains the link, the user's
   first name and `tg://user?id=…` link, the total size, the type (`file` or
