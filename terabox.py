@@ -694,13 +694,16 @@ async def dump_message_link(client, message_id):
         except Exception as e:
             logger.debug(f"Could not resolve dump chat username: {e}")
 
+    # Use Telegram deep links (tg://) instead of https://t.me/... so mobile
+    # clients open the dump inside Telegram rather than handing the link to a
+    # browser.
     username = _dump_link_cache["username"]
     if username:
-        return f"https://t.me/{username}/{message_id}"
+        return f"tg://resolve?domain={username}&post={message_id}"
 
     chat_id = str(DUMP_CHAT_ID)
     if chat_id.startswith("-100"):
-        return f"https://t.me/c/{chat_id[4:]}/{message_id}"
+        return f"tg://privatepost?channel={chat_id[4:]}&post={message_id}"
     return None
 
 
@@ -739,8 +742,8 @@ async def send_link_log(client, user_id, first_name, url, is_folder,
     # fail to render the inline URL button even though desktop shows it.
     lines = [
         f'<b>🔗 Link:</b> <a href="{safe_url}">{safe_url}</a>',
-        f'<b>👤 By:</b> <a href="{user_link}">{name}</a> '
-        f'<b>ID/UserLink:</b> <a href="{user_link}">{user_link}</a>',
+        f'<b>👤 By:</b> <a href="{user_link}">{name}</a>',
+        f'<b>🆔 ID/UserLink:</b> <a href="{user_link}">{user_link}</a>',
         f"<b>📦 Size:</b> {escape(str(size_text or 'Unknown'))}",
         f"<b>📁 Type:</b> {kind}",
         f"<b>{status_icon} Done:</b> {status_text}",
