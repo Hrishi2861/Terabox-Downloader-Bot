@@ -725,21 +725,34 @@ async def send_link_log(client, user_id, first_name, url, is_folder,
 
     name = escape(str(first_name or "User"))
     user_link = f"tg://user?id={user_id}"
+    safe_url = escape(str(url))
+    kind = "folder" if is_folder else "file"
+    status_icon = "✅" if done else "❌"
+    status_text = "Yes" if done else "No"
+
+    dump_link = None
+    if done and dump_msgs:
+        dump_link = await dump_message_link(client, dump_msgs[0])
+
+    # Keep the labels bold so the log is easy to scan. The dump link is also
+    # written into the body as a fallback: some mobile clients occasionally
+    # fail to render the inline URL button even though desktop shows it.
     lines = [
-        escape(str(url)),
-        f'By: {name} ID/UserLink: <a href="{user_link}">{user_link}</a>',
-        f"Size: {escape(str(size_text or 'Unknown'))}",
-        f"Type: {'folder' if is_folder else 'file'}",
-        f"Done: {'✅ Yes' if done else '❌ No'}",
+        f'<b>🔗 Link:</b> <a href="{safe_url}">{safe_url}</a>',
+        f'<b>👤 By:</b> <a href="{user_link}">{name}</a> '
+        f'<b>ID/UserLink:</b> <a href="{user_link}">{user_link}</a>',
+        f"<b>📦 Size:</b> {escape(str(size_text or 'Unknown'))}",
+        f"<b>📁 Type:</b> {kind}",
+        f"<b>{status_icon} Done:</b> {status_text}",
     ]
+    if dump_link:
+        lines.append(f'<b>📥 Dump:</b> <a href="{dump_link}">Open in dump</a>')
 
     reply_markup = None
-    if done and dump_msgs:
-        link = await dump_message_link(client, dump_msgs[0])
-        if link:
-            reply_markup = InlineKeyboardMarkup(
-                [[InlineKeyboardButton("📁 Open in Dump", url=link)]]
-            )
+    if dump_link:
+        reply_markup = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("📥 Open in Dump", url=dump_link)]]
+        )
 
     try:
         await telegram_call_with_flood_retry(
