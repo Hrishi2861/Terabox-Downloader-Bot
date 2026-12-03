@@ -77,6 +77,12 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   use), keeps the spoiler, and gets a fresh 10-minute timer. Only the most
   recent link has a working prompt; sending another link deletes it. The
   prompt is persisted in MongoDB, so it still appears if the bot restarts.
+- When `LINK_LOG_ID` is set, the bot reports every handled Terabox link to
+  that group/channel after delivery. Each entry contains the link, the user's
+  first name and `tg://user?id=…` link, the total size, the type (`file` or
+  `folder`) and a `Done: ✅ Yes` / `Done: ❌ No` status. Successful entries
+  also get an **Open in Dump** button linking the dumped message (for folders,
+  the first dumped file).
 - Folder links are detected automatically. Every Terabox link is preflighted
   against the download API's `/api` endpoint: single-file links stream from
   `/download` exactly as before, while folder links are expanded and all
@@ -131,6 +137,7 @@ kept, and the log chat receives one notification with a copy-paste
 - `USER_SESSION_STRING`: Pyrogram Session String For 4GB Upload, also add this var for better Uploading Speeds. `Str`
 - `DOWNLOAD_API`: Base URL of your Terabox download API, e.g. `http://your-server:8000` (the bot uses `/api` to detect files/folders and `/download?url=...` for single-file streams). `Str`
 - `PREMIUM_INFO_ID`: Numeric chat ID (e.g. `-1001234567890`) of the owner-only premium audit chat. It receives premium activation, renewal, removal and expiry events only. It is the only group where the bot replies, and only to the owner's `/user_info`. Leave empty to disable premium logs. `Int`
+- `LINK_LOG_ID`: Numeric chat ID (e.g. `-1001234567890`) or public `@channelusername` of the group/channel that receives a log for every handled Terabox link after delivery. The bot must be a member with permission to post there. Successful entries include an inline button to the dumped file. Leave empty to disable link logging. `Int` or `Str`
 - `TELEGRAM_MEDIA_DELAY`: Optional. Minimum seconds between Telegram media sends/copies, defaults to `1.0`. Folder uploads retry automatically on `FloodWait` instead of marking files as failed. `Float`
 - `UPLOAD_POOL_SIZE`: Optional. Media sessions opened per file upload, defaults to `8`. More sessions mean more in-flight 512 KiB parts; beyond ~8 the DC link saturates. `Int`
 - `UPLOAD_WORKERS_PER_SESSION`: Optional. Concurrent parts per session, defaults to `4`. `Int`

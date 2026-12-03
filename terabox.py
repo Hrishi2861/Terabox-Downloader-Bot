@@ -130,6 +130,19 @@ except ValueError:
 if PREMIUM_INFO_ID is None and PREMIUM_INFO_RAW == '':
     logging.warning("PREMIUM_INFO_ID is not set; premium audit logging and log-chat commands are disabled")
 
+# Every handled Terabox link is logged here after delivery. Accepts a numeric
+# chat id (-100...) or a public @channel username. Leave empty to disable.
+LINK_LOG_RAW = os.environ.get('LINK_LOG_ID', '').strip()
+if LINK_LOG_RAW:
+    try:
+        LINK_LOG_ID = int(LINK_LOG_RAW)
+    except ValueError:
+        LINK_LOG_ID = LINK_LOG_RAW
+else:
+    LINK_LOG_ID = None
+if LINK_LOG_ID is None:
+    logging.warning("LINK_LOG_ID is not set; link logging is disabled")
+
 DOWNLOAD_API = os.environ.get('DOWNLOAD_API', '')
 if len(DOWNLOAD_API) == 0:
     logging.error("DOWNLOAD_API variable is missing! Exiting now")
@@ -663,6 +676,84 @@ async def send_premium_log(client, text):
     except Exception as e:
         logger.warning(f"Could not send premium log message: {e}")
         return False
+
+
+_dump_link_cache = {"checked": False, "username": None}
+
+
+async def dump_message_link(client, message_id):
+    """Build a t.me link for a message in DUMP_CHAT_ID."""
+    if not message_id:
+        return None
+
+    if not _dump_link_cache["checked"]:
+        _dump_link_cache["checked"] = True
+        try:
+            chat = await client.get_chat(DUMP_CHAT_ID)
+            _dump_link_cache["username"] = chat.username or None
+        except Exception as e:
+            logger.debug(f"Could not resolve dump chat username: {e}")
+
+    username = _dump_link_cache["username"]
+    if username:
+        return f"https://t.me/{username}/{message_id}"
+
+    chat_id = str(DUMP_CHAT_ID)
+    if chat_id.startswith("-100"):
+        return f"https://t.me/c/{chat_id[4:]}/{message_id}"
+    return None
+
+
+def folder_size_text(info):
+    """Sum the per-file sizes of a folder listing for the link log."""
+    total = 0
+    for entry in info.get("files") or []:
+        try:
+            total += int(entry.get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            continue
+    if total:
+        return format_size(total)
+    return info.get("size") or "Unknown"
+
+
+async def send_link_log(client, user_id, first_name, url, is_folder,
+                        size_text, done, dump_msgs=None):
+    """Report a handled Terabox link to LINK_LOG_ID after delivery."""
+    if LINK_LOG_ID is None:
+        return
+
+    name = escape(str(first_name or "User"))
+    user_link = f"tg://user?id={user_id}"
+    lines = [
+        escape(str(url)),
+        f'By: {name} ID/UserLink: <a href="{user_link}">{user_link}</a>',
+        f"Size: {escape(str(size_text or 'Unknown'))}",
+        f"Type: {'folder' if is_folder else 'file'}",
+        f"Done: {'✅ Yes' if done else '❌ No'}",
+    ]
+
+    reply_markup = None
+    if done and dump_msgs:
+        link = await dump_message_link(client, dump_msgs[0])
+        if link:
+            reply_markup = InlineKeyboardMarkup(
+                [[InlineKeyboardButton("📁 Open in Dump", url=link)]]
+            )
+
+    try:
+        await telegram_call_with_flood_retry(
+            lambda: client.send_message(
+                LINK_LOG_ID,
+                "\n".join(lines),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=reply_markup,
+            ),
+            "sending the link log",
+        )
+    except Exception as e:
+        logger.warning(f"Could not send link log for {url}: {e}")
 
 
 async def send_long_html(client, chat_id, text, chunk_size=3800):
@@ -4296,6 +4387,16 @@ async def handle_message(client: Client, message: Message):
                     folder_result.get("pm_msgs") or [],
                     folder_result.get("dump_msgs") or [],
                 )
+        folder_done = bool(
+            folder_result
+            and folder_result.get("sent")
+            and not folder_result.get("failed")
+        )
+        await send_link_log(
+            client, user_id, message.from_user.first_name, url, True,
+            folder_size_text(info), folder_done,
+            (folder_result or {}).get("dump_msgs") or [],
+        )
     else:
         privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
         reserved_day = None
@@ -4342,6 +4443,12 @@ async def handle_message(client: Client, message: Message):
                     result.get("pm_msgs") or [],
                     result.get("dump_msgs") or [],
                 )
+        single_done = bool(result.get("ok") and result.get("user_msgs"))
+        await send_link_log(
+            client, user_id, message.from_user.first_name, url, False,
+            info.get("size") or "Unknown", single_done,
+            result.get("dump_msgs") or [],
+        )
 
     try:
         await status_message.delete()
