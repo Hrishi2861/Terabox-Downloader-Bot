@@ -86,6 +86,10 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   also get an **Open in Dump** button linking the dumped message (for folders,
   the first dumped file), plus a visible dump link in the message body as a
   fallback for clients that do not render inline buttons.
+- While a link is downloading or uploading, the live status message carries a
+  red **❌ Cancel** button. Pressing it stops the aria2 download or aborts the
+  Telegram upload, removes partial files, refunds the daily quota slot and
+  sends a cancellation notice.
 - Folder links are detected automatically. Every Terabox link is preflighted
   against the download API's `/api` endpoint: single-file links stream from
   `/download` exactly as before, while folder links are expanded and all

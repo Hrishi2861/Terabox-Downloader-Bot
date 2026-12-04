@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 import os
 import logging
 import math
-from pyrogram import Client, filters, idle, StopPropagation
+from pyrogram import Client, filters, idle, StopPropagation, StopTransmission
 from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode, ButtonStyle
 from pyrogram.errors import FloodWait
@@ -1489,12 +1489,12 @@ async def start_command(client: Client, message: Message):
     developer_button = InlineKeyboardButton(
         t(uid, "btn_developer"),
         url="https://t.me/rtx5069",
-        style=ButtonStyle.PRIMARY
+        style=ButtonStyle.DANGER
     )
     repo69 = InlineKeyboardButton(
         t(uid, "btn_repo"),
         url="https://github.com/Hrishi2861/Terabox-Downloader-Bot",
-        style=ButtonStyle.PRIMARY
+        style=ButtonStyle.SUCCESS
     )
     user_mention = message.from_user.mention
     plans_button = InlineKeyboardButton(
@@ -3158,11 +3158,124 @@ async def group_callback_silence_guard(client, callback_query):
     raise StopPropagation
 
 
+class TaskCancelled(Exception):
+    """Raised when a user cancels an active download/upload job."""
+
+
+class TaskControl:
+    """Cancellation token for one link-processing job."""
+
+    def __init__(self, user_id):
+        self.token = secrets.token_hex(6)
+        self.user_id = user_id
+        self.cancelled = False
+        self.finished = False
+        self.downloads = []
+
+    def check(self):
+        if self.cancelled:
+            raise TaskCancelled
+
+    def check_upload(self):
+        if self.cancelled:
+            raise StopTransmission
+
+    def _remove_download(self, download):
+        try:
+            aria2.remove([download])
+        except Exception as e:
+            logger.warning(f"Could not remove aria2 download after cancel: {e}")
+        for file_info in getattr(download, "files", None) or []:
+            path = getattr(file_info, "path", None)
+            if not path:
+                continue
+            for candidate in (path, f"{path}.aria2"):
+                try:
+                    if os.path.exists(candidate):
+                        os.remove(candidate)
+                except Exception:
+                    pass
+
+    def register_download(self, download):
+        self.downloads.append(download)
+        if self.cancelled:
+            self._remove_download(download)
+            raise TaskCancelled
+
+    def cancel(self):
+        if self.cancelled or self.finished:
+            return False
+        self.cancelled = True
+        for download in list(self.downloads):
+            self._remove_download(download)
+        return True
+
+
+ACTIVE_TASKS = {}
+STATUS_TASKS = {}
+
+
+def build_cancel_keyboard(token):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "❌ Cancel",
+            callback_data=f"ct:{token}",
+            style=ButtonStyle.DANGER,
+        )
+    ]])
+
+
+def register_task(task, status_message):
+    ACTIVE_TASKS[task.token] = task
+    STATUS_TASKS[(status_message.chat.id, status_message.id)] = task.token
+
+
+def release_task(task, status_message=None):
+    ACTIVE_TASKS.pop(task.token, None)
+    if status_message is not None:
+        STATUS_TASKS.pop((status_message.chat.id, status_message.id), None)
+    task.finished = True
+
+
 async def update_status_message(status_message, text):
+    token = STATUS_TASKS.get((status_message.chat.id, status_message.id))
+    task = ACTIVE_TASKS.get(token) if token else None
     try:
-        await status_message.edit_text(text)
+        if task is not None and not task.cancelled:
+            await status_message.edit_text(
+                text, reply_markup=build_cancel_keyboard(token)
+            )
+        else:
+            await status_message.edit_text(text)
     except Exception as e:
         logger.error(f"Failed to update status message: {e}")
+
+
+@app.on_callback_query(filters.regex(r"^ct:"))
+async def cancel_task_callback(client, callback_query):
+    token = callback_query.data.split(":", 1)[1]
+    task = ACTIVE_TASKS.get(token)
+    if task is None:
+        await callback_query.answer(
+            "This task has already finished.", show_alert=True
+        )
+        return
+    if callback_query.from_user.id != task.user_id:
+        await callback_query.answer("This is not your task.", show_alert=True)
+        return
+    if not task.cancel():
+        await callback_query.answer("Already cancelling…")
+        return
+    await callback_query.answer("❌ Cancelling…")
+    try:
+        await callback_query.message.edit_text("❌ Cancelling…", parse_mode=None)
+    except Exception:
+        pass
+    try:
+        await callback_query.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
 
 VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".avi", ".mov", ".webm", ".ts", ".m4v",
@@ -3327,13 +3440,18 @@ def add_aria2_download(url, out_dir=None, out_name=None):
     return aria2.add_uris([url], options=options)
 
 
-async def wait_for_aria2(download, url="", poll_interval=5, stuck_timeout=120):
+async def wait_for_aria2(download, url="", poll_interval=5, stuck_timeout=120,
+                         task=None):
     """Wait for a queued aria2 download without blocking other downloads."""
     stuck_start = None
     while True:
+        if task is not None:
+            task.check()
         try:
             download.update()
         except Exception as e:
+            if task is not None and task.cancelled:
+                raise TaskCancelled from e
             logger.error(f"aria2 status check failed for {url}: {e}")
             return False
         if download.is_complete:
@@ -3382,12 +3500,15 @@ def resolve_download_path(download, workdir):
 
 
 async def download_with_aria2(url, status_message, user_id, first_name,
-                              out_dir=None, out_name=None, label=None):
+                              out_dir=None, out_name=None, label=None,
+                              task=None):
     try:
         download = add_aria2_download(url, out_dir=out_dir, out_name=out_name)
     except Exception as e:
         logger.error(f"aria2 could not add download: {e}")
         return None
+    if task is not None:
+        task.register_download(download)
 
     start_time = datetime.now()
     stuck_start_time = None
@@ -3395,7 +3516,14 @@ async def download_with_aria2(url, status_message, user_id, first_name,
     display_name = escape(str(label or download.name))
 
     while not download.is_complete:
-        download.update()
+        if task is not None:
+            task.check()
+        try:
+            download.update()
+        except Exception as e:
+            if task is not None and task.cancelled:
+                raise TaskCancelled from e
+            raise
         if download.is_complete:
             break
         progress = download.progress
@@ -3539,7 +3667,7 @@ def split_raw_file(path, part_size, chunk_size=8 * 1024 * 1024):
 
 async def upload_local_file(client, message, user_id, file_path, display_name,
                             caption, status_message, custom_thumb_path=None,
-                            notify=True):
+                            notify=True, task=None):
     update_status = make_status_updater(status_message)
     speed_meter = UploadSpeedMeter()
     display_name = escape(str(display_name))
@@ -3553,6 +3681,8 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
     first_name = message.from_user.first_name or "User"
 
     async def upload_progress(current, total):
+        if task is not None:
+            task.check_upload()
         speed, elapsed_seconds = speed_meter.update(current)
         if speed is None:
             return
@@ -3609,6 +3739,10 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
 
     async def deliver_and_track(sent):
         """Upload id for GET NOW plus the PM copy for the 10-minute timer."""
+        if sent is None:
+            if task is not None and task.cancelled:
+                raise TaskCancelled
+            raise RuntimeError("Telegram returned no message for the upload")
         dump_msgs.append(sent.id)
         msg = await deliver(sent)
         if msg:
@@ -3617,20 +3751,26 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
                 pm_msgs.append(msg)
         return msg
 
+    async def run_send(operation, description):
+        try:
+            return await telegram_call_with_flood_retry(
+                operation, description, paced=True
+            )
+        except StopTransmission as e:
+            raise TaskCancelled from e
+
     async def send_video_file(path, part_caption):
         duration, width, height = await get_video_metadata(path)
         thumb = custom_thumb_path or await generate_thumbnail(path, duration)
         kwargs = build_video_kwargs(part_caption, duration, width, height, thumb, upload_progress)
         if USER_SESSION_STRING:
-            return await telegram_call_with_flood_retry(
+            return await run_send(
                 lambda: user.send_video(DUMP_CHAT_ID, path, **kwargs),
                 f"uploading video {display_name}",
-                paced=True,
             )
-        return await telegram_call_with_flood_retry(
+        return await run_send(
             lambda: client.send_video(DUMP_CHAT_ID, path, **kwargs),
             f"uploading video {display_name}",
-            paced=True,
         )
 
     async def send_document_file(path, part_caption):
@@ -3638,34 +3778,35 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
         if custom_thumb_path:
             kwargs["thumb"] = custom_thumb_path
         if USER_SESSION_STRING:
-            return await telegram_call_with_flood_retry(
+            return await run_send(
                 lambda: user.send_document(DUMP_CHAT_ID, path, **kwargs),
                 f"uploading document {display_name}",
-                paced=True,
             )
-        return await telegram_call_with_flood_retry(
+        return await run_send(
             lambda: client.send_document(DUMP_CHAT_ID, path, **kwargs),
             f"uploading document {display_name}",
-            paced=True,
         )
 
     async def send_photo_file(path, part_caption):
         kwargs = dict(caption=part_caption, progress=upload_progress)
         try:
             if USER_SESSION_STRING:
-                return await telegram_call_with_flood_retry(
+                return await run_send(
                     lambda: user.send_photo(DUMP_CHAT_ID, path, **kwargs),
                     f"uploading photo {display_name}",
-                    paced=True,
                 )
-            return await telegram_call_with_flood_retry(
+            return await run_send(
                 lambda: client.send_photo(DUMP_CHAT_ID, path, **kwargs),
                 f"uploading photo {display_name}",
-                paced=True,
             )
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.warning(f"Could not send {path} as photo, falling back to document: {e}")
             return await send_document_file(path, part_caption)
+
+    if task is not None:
+        task.check()
 
     if is_video_file(file_path) and file_size > SPLIT_SIZE:
         await update_status.force(f"✂️ Splitting {display_name} ({format_size(file_size)})")
@@ -3675,6 +3816,8 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
         )
         try:
             for i, part in enumerate(split_files):
+                if task is not None:
+                    task.check()
                 part_caption = f"{caption}\n\nPart {i + 1}/{len(split_files)}"
                 await update_status.force(
                     f"📤 Uploading part {i + 1}/{len(split_files)}\n{os.path.basename(part)}"
@@ -3706,6 +3849,8 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
             parts = split_raw_file(file_path, SPLIT_SIZE)
             try:
                 for i, part in enumerate(parts):
+                    if task is not None:
+                        task.check()
                     part_caption = f"{caption}\n\nPart {i + 1}/{len(parts)}"
                     await update_status.force(
                         f"📤 Uploading part {i + 1}/{len(parts)}\n{os.path.basename(part)}"
@@ -3772,11 +3917,11 @@ async def process_single_url(client, message, user_id, download_url,
                              status_message, display_name=None,
                              caption_extra=None, custom_thumb_path=None,
                              own_thumb=True, notify=True,
-                             out_dir=None, out_name=None):
+                             out_dir=None, out_name=None, task=None):
     first_name = message.from_user.first_name or "User"
     download = await download_with_aria2(
         download_url, status_message, user_id, first_name,
-        out_dir=out_dir, out_name=out_name, label=display_name
+        out_dir=out_dir, out_name=out_name, label=display_name, task=task
     )
     if download is None:
         return {
@@ -3806,7 +3951,15 @@ async def process_single_url(client, message, user_id, download_url,
         result = await upload_local_file(
             client, message, user_id, file_path, name, caption,
             status_message, custom_thumb_path=thumb_path, notify=notify,
+            task=task,
         )
+    except TaskCancelled:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
+        raise
     finally:
         if own_thumb and thumb_path and os.path.exists(thumb_path):
             try:
@@ -3861,7 +4014,8 @@ async def _finish_folder_notifications(client, message, user_id, user_msgs,
         asyncio.create_task(delayed_delete(warn, 600))
 
 
-async def process_folder_single(client, message, user_id, info, status_message):
+async def process_folder_single(client, message, user_id, info, status_message,
+                                task=None):
     files, skipped = _split_folder_files(info)
     if not files:
         await message.reply_text(t(user_id, "folder_empty"))
@@ -3884,7 +4038,7 @@ async def process_folder_single(client, message, user_id, info, status_message):
     tasks = []
 
     async def wait_entry(entry):
-        ok = await wait_for_aria2(entry["download"], entry["rel"])
+        ok = await wait_for_aria2(entry["download"], entry["rel"], task=task)
         return ok, entry
 
     try:
@@ -3900,6 +4054,10 @@ async def process_folder_single(client, message, user_id, info, status_message):
                     out_dir=workdir,
                     out_name=out_name,
                 )
+                if task is not None:
+                    task.register_download(download)
+            except TaskCancelled:
+                raise
             except Exception as e:
                 logger.exception(f"Could not queue folder file {i}/{total}: {e}")
                 failed += 1
@@ -3926,6 +4084,8 @@ async def process_folder_single(client, message, user_id, info, status_message):
         for future in asyncio.as_completed(tasks):
             try:
                 ok, entry = await future
+            except TaskCancelled:
+                raise
             except Exception as e:
                 logger.exception(f"Folder download task failed: {e}")
                 failed += 1
@@ -3935,6 +4095,8 @@ async def process_folder_single(client, message, user_id, info, status_message):
                 failed += 1
                 continue
 
+            if task is not None:
+                task.check()
             path = resolve_download_path(entry["download"], workdir)
             if not path:
                 logger.error(f"Downloaded file missing on disk: {entry['rel']}")
@@ -3949,7 +4111,10 @@ async def process_folder_single(client, message, user_id, info, status_message):
                 result = await upload_local_file(
                     client, message, user_id, path, entry["caption"], caption,
                     status_message, custom_thumb_path=thumb_path, notify=False,
+                    task=task,
                 )
+            except TaskCancelled:
+                raise
             except Exception as e:
                 logger.exception(f"Folder upload failed for {entry['rel']}: {e}")
                 failed += 1
@@ -3966,9 +4131,9 @@ async def process_folder_single(client, message, user_id, info, status_message):
                 f"📥 Downloaded {done}/{len(tasks)} • 📤 Sent {sent}",
             )
     finally:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
+        for pending_task in tasks:
+            if not pending_task.done():
+                pending_task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         if thumb_path and os.path.exists(thumb_path):
@@ -4091,7 +4256,8 @@ def create_folder_archive(workdir, archive_base, items, split_size):
     return sorted(parts, key=_zip_part_sort_key)
 
 
-async def process_folder_zip(client, message, user_id, info, status_message):
+async def process_folder_zip(client, message, user_id, info, status_message,
+                             task=None):
     files, skipped = _split_folder_files(info)
     if not files:
         await message.reply_text(t(user_id, "folder_empty"))
@@ -4121,7 +4287,7 @@ async def process_folder_zip(client, message, user_id, info, status_message):
     tasks = []
 
     async def wait_entry(entry):
-        ok = await wait_for_aria2(entry["download"], entry["rel"])
+        ok = await wait_for_aria2(entry["download"], entry["rel"], task=task)
         return ok, entry
 
     try:
@@ -4137,6 +4303,10 @@ async def process_folder_zip(client, message, user_id, info, status_message):
                     out_dir=workdir,
                     out_name=flat_name,
                 )
+                if task is not None:
+                    task.register_download(download)
+            except TaskCancelled:
+                raise
             except Exception as e:
                 logger.exception(f"Could not queue folder file {i}/{total}: {e}")
                 failed += 1
@@ -4157,6 +4327,8 @@ async def process_folder_zip(client, message, user_id, info, status_message):
         for future in asyncio.as_completed(tasks):
             try:
                 ok, entry = await future
+            except TaskCancelled:
+                raise
             except Exception as e:
                 logger.exception(f"Folder download task failed: {e}")
                 failed += 1
@@ -4166,6 +4338,8 @@ async def process_folder_zip(client, message, user_id, info, status_message):
                 failed += 1
                 continue
 
+            if task is not None:
+                task.check()
             src = resolve_download_path(entry["download"], workdir)
             if not src:
                 logger.error(f"Downloaded file missing on disk: {entry['rel']}")
@@ -4194,6 +4368,8 @@ async def process_folder_zip(client, message, user_id, info, status_message):
             await message.reply_text(t(user_id, "folder_empty"))
             return {"sent": 0, "failed": failed, "delivered": False}
 
+        if task is not None:
+            task.check()
         await update_status_message(
             status_message,
             f"🗜️ Creating archive\n{len(downloaded)} files • {format_size(total_bytes)}",
@@ -4216,6 +4392,8 @@ async def process_folder_zip(client, message, user_id, info, status_message):
         thumb_path = await fetch_custom_thumb(client, user_id)
         try:
             for i, part in enumerate(parts, 1):
+                if task is not None:
+                    task.check()
                 part_caption = caption
                 if len(parts) > 1:
                     part_caption = f"{caption}\n\nPart {i}/{len(parts)}"
@@ -4226,7 +4404,7 @@ async def process_folder_zip(client, message, user_id, info, status_message):
                 result = await upload_local_file(
                     client, message, user_id, part,
                     os.path.basename(part), part_caption, status_message,
-                    custom_thumb_path=thumb_path, notify=False,
+                    custom_thumb_path=thumb_path, notify=False, task=task,
                 )
                 user_msgs.extend(result.get("user_msgs") or [])
                 pm_msgs.extend(result.get("pm_msgs") or [])
@@ -4260,9 +4438,9 @@ async def process_folder_zip(client, message, user_id, info, status_message):
             "dump_msgs": dump_msgs,
         }
     finally:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
+        for pending_task in tasks:
+            if not pending_task.done():
+                pending_task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         shutil.rmtree(workdir, ignore_errors=True)
@@ -4460,7 +4638,12 @@ async def handle_message(client: Client, message: Message):
             asyncio.create_task(delayed_delete(reply, remaining))
             return
 
-    status_message = await message.reply_text(t(user_id, "sending_media"))
+    task = TaskControl(user_id)
+    status_message = await message.reply_text(
+        t(user_id, "sending_media"),
+        reply_markup=build_cancel_keyboard(task.token),
+    )
+    register_task(task, status_message)
 
     try:
         info = await asyncio.to_thread(fetch_link_info, url)
@@ -4473,6 +4656,7 @@ async def handle_message(client: Client, message: Message):
             await status_message.delete()
         except Exception:
             pass
+        release_task(task, status_message)
         raw_reason = str(info.get("message") or "")
         logger.warning(f"Link preflight failed for {url}: {raw_reason}")
         # Never surface raw transport errors (curl/libcurl text, stack traces)
@@ -4495,6 +4679,16 @@ async def handle_message(client: Client, message: Message):
         await message.reply_text(reason[:3500], parse_mode=None)
         return
 
+    if task.cancelled:
+        release_task(task, status_message)
+        try:
+            await status_message.delete()
+            await message.delete()
+        except Exception:
+            pass
+        await client.send_message(message.chat.id, "❌ Task cancelled.")
+        return
+
     # A new valid link supersedes the previous GET NOW prompt.
     await deactivate_previous_deliveries(client, user_id)
 
@@ -4508,6 +4702,7 @@ async def handle_message(client: Client, message: Message):
                 await message.delete()
             except Exception:
                 pass
+            release_task(task, status_message)
             await client.send_message(
                 message.chat.id,
                 t(user_id, "folder_empty"),
@@ -4523,6 +4718,7 @@ async def handle_message(client: Client, message: Message):
                     await message.delete()
                 except Exception:
                     pass
+                release_task(task, status_message)
                 await client.send_message(
                     message.chat.id,
                     t(
@@ -4541,6 +4737,7 @@ async def handle_message(client: Client, message: Message):
                     await status_message.delete()
                 except Exception:
                     pass
+                release_task(task, status_message)
                 await message.reply_text(t(user_id, "mongo_missing"))
                 return
             if not reserved:
@@ -4549,6 +4746,7 @@ async def handle_message(client: Client, message: Message):
                     await message.delete()
                 except Exception:
                     pass
+                release_task(task, status_message)
                 await send_daily_limit(client, message, user_id, "folder")
                 return
 
@@ -4557,12 +4755,24 @@ async def handle_message(client: Client, message: Message):
         try:
             if mode == "zip":
                 folder_result = await process_folder_zip(
-                    client, message, user_id, info, status_message
+                    client, message, user_id, info, status_message, task=task
                 )
             else:
                 folder_result = await process_folder_single(
-                    client, message, user_id, info, status_message
+                    client, message, user_id, info, status_message, task=task
                 )
+        except TaskCancelled:
+            logger.info(f"Folder task cancelled by user {user_id}")
+            if reserved_day:
+                refund_daily_usage(user_id, "folder", reserved_day)
+            release_task(task, status_message)
+            try:
+                await status_message.delete()
+                await message.delete()
+            except Exception:
+                pass
+            await client.send_message(message.chat.id, "❌ Task cancelled.")
+            return
         except Exception as e:
             logger.exception(f"Folder processing failed: {e}")
             if reserved_day:
@@ -4577,6 +4787,8 @@ async def handle_message(client: Client, message: Message):
                     folder_result.get("pm_msgs") or [],
                     folder_result.get("dump_msgs") or [],
                 )
+        finally:
+            release_task(task, status_message)
         folder_done = bool(
             folder_result
             and folder_result.get("sent")
@@ -4599,6 +4811,7 @@ async def handle_message(client: Client, message: Message):
                     await status_message.delete()
                 except Exception:
                     pass
+                release_task(task, status_message)
                 await message.reply_text(t(user_id, "mongo_missing"))
                 return
             if not reserved:
@@ -4607,6 +4820,7 @@ async def handle_message(client: Client, message: Message):
                     await message.delete()
                 except Exception:
                     pass
+                release_task(task, status_message)
                 await send_daily_limit(client, message, user_id, "terabox")
                 return
 
@@ -4616,10 +4830,25 @@ async def handle_message(client: Client, message: Message):
                 f"{DOWNLOAD_API}/download?url={urllib.parse.quote(url, safe='')}",
                 status_message,
                 display_name=info.get("filename") or None,
+                task=task,
             )
+        except TaskCancelled:
+            logger.info(f"Single-file task cancelled by user {user_id}")
+            if reserved_day:
+                refund_daily_usage(user_id, "terabox", reserved_day)
+            release_task(task, status_message)
+            try:
+                await status_message.delete()
+                await message.delete()
+            except Exception:
+                pass
+            await client.send_message(message.chat.id, "❌ Task cancelled.")
+            return
         except Exception as e:
             logger.exception(f"Single-file processing failed: {e}")
             result = {"ok": False}
+        finally:
+            release_task(task, status_message)
         if not result.get("ok"):
             if reserved_day:
                 refund_daily_usage(user_id, "terabox", reserved_day)
@@ -4640,6 +4869,7 @@ async def handle_message(client: Client, message: Message):
             result.get("dump_msgs") or [],
         )
 
+    release_task(task, status_message)
     try:
         await status_message.delete()
         await message.delete()
