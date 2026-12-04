@@ -90,6 +90,12 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   red **❌ Cancel** button. Pressing it stops the aria2 download or aborts the
   Telegram upload, removes partial files, refunds the daily quota slot and
   sends a cancellation notice.
+- Folder links first show a menu with **Select files**, **Download all** and
+  **Cancel**. *Select files* lists 10 files per page with ✓/✗ toggles, blue
+  previous/next arrows, a green **Download now** button and a red **Close**
+  button. Only the chosen files are downloaded (and zipped, when *Zipped* mode
+  is active). Free users can choose up to 20 files from any folder, and the
+  menu expires after 15 minutes.
 - Folder links are detected automatically. Every Terabox link is preflighted
   against the download API's `/api` endpoint: single-file links stream from
   `/download` exactly as before, while folder links are expanded and all

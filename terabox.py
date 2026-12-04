@@ -326,6 +326,12 @@ search_sessions = {}
 SEARCH_PAGE_SIZE = 5
 SEARCH_SESSION_TTL = 60
 
+# Folder links first open a small menu so the user can download everything or
+# pick individual files. Sessions are in memory and expire on their own.
+folder_sessions = {}
+FOLDER_PAGE_SIZE = 10
+FOLDER_SESSION_TTL = 900
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DUMP_DONATION_IMAGE = os.path.join(BASE_DIR, "Pay-QR", "Donation.jpg")
 DUMP_QR_FILES = {
@@ -3333,6 +3339,286 @@ async def update_status_message(status_message, text):
         logger.error(f"Failed to update status message: {e}")
 
 
+def folder_pages(session):
+    return max(1, math.ceil(len(session["files"]) / FOLDER_PAGE_SIZE))
+
+
+def files_size_text(files):
+    total = 0
+    for entry in files or []:
+        try:
+            total += int(entry.get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            continue
+    return format_size(total) if total else "Unknown"
+
+
+def folder_menu_text(uid, session):
+    info = session["info"]
+    return (
+        t(uid, "folder_ready_title") + "\n"
+        + t(
+            uid, "folder_ready_body",
+            name=info.get("filename") or "Folder",
+            count=len(session["files"]),
+            size=files_size_text(session["files"]),
+            mode=folder_mode_label(uid, session["mode"]),
+        )
+    )
+
+
+def build_folder_menu_keyboard(token, uid):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                t(uid, "btn_select_files"),
+                callback_data=f"fs:{token}:sel",
+                style=ButtonStyle.PRIMARY,
+            ),
+            InlineKeyboardButton(
+                t(uid, "btn_download_all"),
+                callback_data=f"fs:{token}:all",
+                style=ButtonStyle.SUCCESS,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                t(uid, "btn_cancel_folder"),
+                callback_data=f"fs:{token}:cancel",
+                style=ButtonStyle.DANGER,
+            ),
+        ],
+    ])
+
+
+def folder_selection_text(uid, session):
+    return t(
+        uid, "folder_select_title",
+        page=session["page"] + 1,
+        pages=folder_pages(session),
+        selected=len(session["selected"]),
+    )
+
+
+def build_folder_files_keyboard(token, uid, session):
+    files = session["files"]
+    pages = folder_pages(session)
+    page = min(max(session["page"], 0), pages - 1)
+    session["page"] = page
+    start = page * FOLDER_PAGE_SIZE
+    rows = []
+    for index in range(start, min(start + FOLDER_PAGE_SIZE, len(files))):
+        entry = files[index]
+        name = entry.get("filename") or f"File {index + 1}"
+        mark = "✓" if index in session["selected"] else "✗"
+        rows.append([
+            InlineKeyboardButton(
+                filename_button_text(f"{mark} {name}"),
+                callback_data=f"fs:{token}:t:{index}",
+                style=ButtonStyle.DEFAULT,
+            )
+        ])
+    rows.append([
+        InlineKeyboardButton(
+            "◀",
+            callback_data=f"fs:{token}:page:{page - 1}",
+            style=ButtonStyle.PRIMARY,
+        ),
+        InlineKeyboardButton(
+            "▶",
+            callback_data=f"fs:{token}:page:{page + 1}",
+            style=ButtonStyle.PRIMARY,
+        ),
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            t(uid, "btn_download_now"),
+            callback_data=f"fs:{token}:now",
+            style=ButtonStyle.SUCCESS,
+        )
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            t(uid, "btn_close_folder"),
+            callback_data=f"fs:{token}:close",
+            style=ButtonStyle.DANGER,
+        )
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+async def close_folder_session(token, client=None, notify=False):
+    session = folder_sessions.pop(token, None)
+    if not session:
+        return
+    task = session.get("task")
+    if task is not None and not task.finished:
+        task.cancel()
+        release_task(task, session.get("message"))
+    for key in ("message", "link_message"):
+        msg = session.get(key)
+        if msg is None:
+            continue
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+    if notify:
+        sender = client or app
+        try:
+            await sender.send_message(
+                session["chat_id"], t(session["user_id"], "folder_cancelled")
+            )
+        except Exception as e:
+            logger.warning(f"Could not send folder cancellation notice: {e}")
+
+
+async def close_pending_folder_sessions(client, user_id):
+    """Close menus still waiting for a choice when the user sends a new link."""
+    for token, session in list(folder_sessions.items()):
+        if session.get("user_id") == user_id:
+            await close_folder_session(token, client=client)
+
+
+async def folder_session_sweeper():
+    while True:
+        try:
+            now = time.time()
+            for token, session in list(folder_sessions.items()):
+                if now - session.get("last_activity", now) >= FOLDER_SESSION_TTL:
+                    await close_folder_session(token)
+        except Exception as e:
+            logger.exception(f"Folder session sweeper failed: {e}")
+        await asyncio.sleep(60)
+
+
+@app.on_callback_query(filters.regex(r"^fs:"))
+async def folder_select_callback(client, callback_query):
+    parts = callback_query.data.split(":")
+    if len(parts) < 3:
+        await callback_query.answer("Invalid folder action.", show_alert=True)
+        return
+
+    token, action = parts[1], parts[2]
+    uid = callback_query.from_user.id
+    session = folder_sessions.get(token)
+    if session is None:
+        await callback_query.answer(
+            t(uid, "folder_session_expired"), show_alert=True
+        )
+        return
+    if session["user_id"] != uid:
+        await callback_query.answer(
+            t(uid, "folder_not_yours"), show_alert=True
+        )
+        return
+    if time.time() - session.get("last_activity", 0) >= FOLDER_SESSION_TTL:
+        await close_folder_session(token, client=client)
+        await callback_query.answer(
+            t(uid, "folder_session_expired"), show_alert=True
+        )
+        return
+    session["last_activity"] = time.time()
+
+    if action == "noop":
+        await callback_query.answer()
+        return
+
+    if action == "sel":
+        session["page"] = 0
+        await callback_query.message.edit_text(
+            folder_selection_text(uid, session),
+            reply_markup=build_folder_files_keyboard(token, uid, session),
+            parse_mode=None,
+        )
+        await callback_query.answer()
+        return
+
+    if action == "page":
+        if len(parts) != 4:
+            await callback_query.answer(
+                t(uid, "folder_invalid_action"), show_alert=True
+            )
+            return
+        try:
+            requested = int(parts[3])
+        except ValueError:
+            await callback_query.answer(
+                t(uid, "folder_invalid_action"), show_alert=True
+            )
+            return
+        pages = folder_pages(session)
+        if requested < 0:
+            await callback_query.answer(t(uid, "folder_first_page"))
+            return
+        if requested >= pages:
+            await callback_query.answer(t(uid, "folder_last_page"))
+            return
+        session["page"] = requested
+        await callback_query.message.edit_text(
+            folder_selection_text(uid, session),
+            reply_markup=build_folder_files_keyboard(token, uid, session),
+            parse_mode=None,
+        )
+        await callback_query.answer()
+        return
+
+    if action == "t":
+        if len(parts) != 4:
+            await callback_query.answer(
+                t(uid, "folder_invalid_action"), show_alert=True
+            )
+            return
+        try:
+            index = int(parts[3])
+        except ValueError:
+            await callback_query.answer(
+                t(uid, "folder_invalid_action"), show_alert=True
+            )
+            return
+        if not 0 <= index < len(session["files"]):
+            await callback_query.answer(
+                t(uid, "folder_invalid_action"), show_alert=True
+            )
+            return
+        if index in session["selected"]:
+            session["selected"].discard(index)
+        else:
+            session["selected"].add(index)
+        await callback_query.message.edit_text(
+            folder_selection_text(uid, session),
+            reply_markup=build_folder_files_keyboard(token, uid, session),
+            parse_mode=None,
+        )
+        await callback_query.answer()
+        return
+
+    if action == "now":
+        selected = [session["files"][i] for i in sorted(session["selected"])]
+        if not selected:
+            await callback_query.answer(
+                t(uid, "folder_no_selection"), show_alert=True
+            )
+            return
+        await start_folder_download(client, callback_query, session, selected)
+        return
+
+    if action == "all":
+        await start_folder_download(
+            client, callback_query, session, list(session["files"])
+        )
+        return
+
+    if action in ("cancel", "close"):
+        await callback_query.answer(t(uid, "folder_cancelled"))
+        await close_folder_session(token, client=client, notify=True)
+        return
+
+    await callback_query.answer(
+        t(uid, "folder_invalid_action"), show_alert=True
+    )
+
+
 @app.on_callback_query(filters.regex(r"^ct:"))
 async def cancel_task_callback(client, callback_query):
     token = callback_query.data.split(":", 1)[1]
@@ -4094,8 +4380,9 @@ async def _finish_folder_notifications(client, message, user_id, user_msgs,
 
 
 async def process_folder_single(client, message, user_id, info, status_message,
-                                task=None):
+                                task=None, skipped_extra=0):
     files, skipped = _split_folder_files(info)
+    skipped += skipped_extra
     if not files:
         await message.reply_text(t(user_id, "folder_empty"))
         return {"sent": 0, "failed": 0, "delivered": False,
@@ -4336,8 +4623,9 @@ def create_folder_archive(workdir, archive_base, items, split_size):
 
 
 async def process_folder_zip(client, message, user_id, info, status_message,
-                             task=None):
+                             task=None, skipped_extra=0):
     files, skipped = _split_folder_files(info)
+    skipped += skipped_extra
     if not files:
         await message.reply_text(t(user_id, "folder_empty"))
         return
@@ -4661,6 +4949,137 @@ async def get_now_callback(client, callback_query):
         getnow_inflight.discard(user_id)
 
 
+async def start_folder_download(client, callback_query, session, files):
+    """Start a folder job for all files or only the selected ones."""
+    uid = session["user_id"]
+    token = session["task"].token
+
+    if not files:
+        await callback_query.answer(
+            t(uid, "folder_no_selection"), show_alert=True
+        )
+        return
+
+    # Remove the menu from the pending list so a second press cannot start
+    # the same folder twice.
+    folder_sessions.pop(token, None)
+
+    task = session["task"]
+    message = session["link_message"]
+    status_message = session["message"]
+    info = session["info"]
+    mode = session["mode"]
+    url = session["url"]
+    first_name = session["first_name"]
+    skipped = session.get("skipped", 0)
+
+    privileged = uid == OWNER_ID or premium_state(uid)["active"]
+    reserved_day = None
+    if not privileged:
+        if len(files) > FREE_FOLDER_MAX_FILES:
+            folder_sessions[token] = session
+            await callback_query.answer()
+            await client.send_message(
+                callback_query.message.chat.id,
+                t(
+                    uid, "folder_limit_selected",
+                    count=len(files), max=FREE_FOLDER_MAX_FILES,
+                ),
+                reply_markup=build_upgrade_keyboard(),
+                parse_mode=None,
+            )
+            return
+        reserved, reserved_day = reserve_daily_usage(
+            uid, "folder", FREE_DAILY_FOLDERS
+        )
+        if reserved is None:
+            folder_sessions[token] = session
+            await callback_query.answer(
+                t(uid, "mongo_missing"), show_alert=True
+            )
+            return
+        if not reserved:
+            folder_sessions[token] = session
+            await callback_query.answer(
+                t(uid, "folder_daily_limit"), show_alert=True
+            )
+            return
+
+    await callback_query.answer(
+        t(uid, "folder_starting", count=len(files))
+    )
+    try:
+        await status_message.edit_text(
+            t(uid, "folder_starting", count=len(files)),
+            reply_markup=build_cancel_keyboard(token),
+            parse_mode=None,
+        )
+    except Exception:
+        pass
+
+    selected_info = dict(info)
+    selected_info["files"] = list(files)
+
+    folder_result = None
+    try:
+        if mode == "zip":
+            folder_result = await process_folder_zip(
+                client, message, uid, selected_info, status_message,
+                task=task, skipped_extra=skipped,
+            )
+        else:
+            folder_result = await process_folder_single(
+                client, message, uid, selected_info, status_message,
+                task=task, skipped_extra=skipped,
+            )
+    except TaskCancelled:
+        logger.info(f"Folder task cancelled by user {uid}")
+        if reserved_day:
+            refund_daily_usage(uid, "folder", reserved_day)
+        release_task(task, status_message)
+        try:
+            await status_message.delete()
+            await message.delete()
+        except Exception:
+            pass
+        await client.send_message(
+            message.chat.id, t(uid, "folder_cancelled")
+        )
+        return
+    except Exception as e:
+        logger.exception(f"Folder processing failed: {e}")
+        if reserved_day:
+            refund_daily_usage(uid, "folder", reserved_day)
+        await message.reply_text(t(uid, "download_failed"))
+    else:
+        if reserved_day and not (folder_result or {}).get("delivered"):
+            refund_daily_usage(uid, "folder", reserved_day)
+        if folder_result and folder_result.get("pm_msgs"):
+            await record_delivery(
+                client, uid, url, True,
+                folder_result.get("pm_msgs") or [],
+                folder_result.get("dump_msgs") or [],
+            )
+    finally:
+        release_task(task, status_message)
+
+    folder_done = bool(
+        folder_result
+        and folder_result.get("sent")
+        and not folder_result.get("failed")
+    )
+    await send_link_log(
+        client, uid, first_name, url, True,
+        folder_size_text(selected_info), folder_done,
+        (folder_result or {}).get("dump_msgs") or [],
+    )
+    try:
+        await status_message.delete()
+        await message.delete()
+    except Exception:
+        pass
+
+
 @app.on_message(filters.text)
 async def handle_message(client: Client, message: Message):
     if message.text.startswith('/'):
@@ -4715,6 +5134,9 @@ async def handle_message(client: Client, message: Message):
             await message.delete()
             asyncio.create_task(delayed_delete(reply, remaining))
             return
+
+    # A new link supersedes any folder menu still waiting for a choice.
+    await close_pending_folder_sessions(client, user_id)
 
     task = TaskControl(user_id)
     status_message = await message.reply_text(
@@ -4771,9 +5193,7 @@ async def handle_message(client: Client, message: Message):
     await deactivate_previous_deliveries(client, user_id)
 
     if info.get("isdir") is True:
-        privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
-        all_files = info.get("files") or []
-        downloadable, _ = _split_folder_files(info)
+        downloadable, skipped = _split_folder_files(info)
         if not downloadable:
             try:
                 await status_message.delete()
@@ -4788,95 +5208,36 @@ async def handle_message(client: Client, message: Message):
             )
             return
 
-        reserved_day = None
-        if not privileged:
-            if len(all_files) > FREE_FOLDER_MAX_FILES:
-                try:
-                    await status_message.delete()
-                    await message.delete()
-                except Exception:
-                    pass
-                release_task(task, status_message)
-                await client.send_message(
-                    message.chat.id,
-                    t(
-                        user_id, "folder_too_large",
-                        count=len(all_files), max=FREE_FOLDER_MAX_FILES,
-                    ),
-                    reply_markup=build_upgrade_keyboard(),
-                    parse_mode=None,
-                )
-                return
-            reserved, reserved_day = reserve_daily_usage(
-                user_id, "folder", FREE_DAILY_FOLDERS
-            )
-            if reserved is None:
-                try:
-                    await status_message.delete()
-                except Exception:
-                    pass
-                release_task(task, status_message)
-                await message.reply_text(t(user_id, "mongo_missing"))
-                return
-            if not reserved:
-                try:
-                    await status_message.delete()
-                    await message.delete()
-                except Exception:
-                    pass
-                release_task(task, status_message)
-                await send_daily_limit(client, message, user_id, "folder")
-                return
-
         mode = get_user_setting(user_id, "folder_mode", DEFAULT_FOLDER_MODE)
-        folder_result = None
+        folder_sessions[task.token] = {
+            "user_id": user_id,
+            "url": url,
+            "first_name": message.from_user.first_name or "User",
+            "info": info,
+            "files": downloadable,
+            "selected": set(),
+            "page": 0,
+            "mode": mode,
+            "skipped": skipped,
+            "task": task,
+            "message": status_message,
+            "link_message": message,
+            "chat_id": message.chat.id,
+            "last_activity": time.time(),
+        }
         try:
-            if mode == "zip":
-                folder_result = await process_folder_zip(
-                    client, message, user_id, info, status_message, task=task
-                )
-            else:
-                folder_result = await process_folder_single(
-                    client, message, user_id, info, status_message, task=task
-                )
-        except TaskCancelled:
-            logger.info(f"Folder task cancelled by user {user_id}")
-            if reserved_day:
-                refund_daily_usage(user_id, "folder", reserved_day)
-            release_task(task, status_message)
-            try:
-                await status_message.delete()
-                await message.delete()
-            except Exception:
-                pass
-            await client.send_message(message.chat.id, "❌ Task cancelled.")
-            return
+            await status_message.edit_text(
+                folder_menu_text(user_id, folder_sessions[task.token]),
+                reply_markup=build_folder_menu_keyboard(task.token, user_id),
+                parse_mode=None,
+            )
         except Exception as e:
-            logger.exception(f"Folder processing failed: {e}")
-            if reserved_day:
-                refund_daily_usage(user_id, "folder", reserved_day)
-            await message.reply_text(t(user_id, "download_failed"))
-        else:
-            if reserved_day and not (folder_result or {}).get("delivered"):
-                refund_daily_usage(user_id, "folder", reserved_day)
-            if folder_result and folder_result.get("pm_msgs"):
-                await record_delivery(
-                    client, user_id, url, True,
-                    folder_result.get("pm_msgs") or [],
-                    folder_result.get("dump_msgs") or [],
-                )
-        finally:
-            release_task(task, status_message)
-        folder_done = bool(
-            folder_result
-            and folder_result.get("sent")
-            and not folder_result.get("failed")
-        )
-        await send_link_log(
-            client, user_id, message.from_user.first_name, url, True,
-            folder_size_text(info), folder_done,
-            (folder_result or {}).get("dump_msgs") or [],
-        )
+            logger.warning(f"Could not show folder menu: {e}")
+            await close_folder_session(task.token, client=client)
+            return
+        if task.cancelled:
+            await close_folder_session(task.token, client=client, notify=True)
+        return
     else:
         privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
         reserved_day = None
@@ -5058,6 +5419,7 @@ async def run_bot():
     setup_command_menu()
     asyncio.create_task(premium_expiry_monitor())
     asyncio.create_task(delivery_sweeper())
+    asyncio.create_task(folder_session_sweeper())
     await idle()
     await app.stop()
 
