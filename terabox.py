@@ -242,6 +242,86 @@ async def telegram_call_with_flood_retry(operation, description, paced=False):
             return await run()
     return await run()
 
+
+async def copy_cached_media(client, chat_id, source, has_spoiler=True,
+                            caption=None, caption_entities=None,
+                            description="copying media"):
+    """Copy a cached message while adding a spoiler where Telegram supports it.
+
+    PyroTGFork's ``Message.copy`` no longer accepts ``has_spoiler``, so send the
+    cached file id through the matching media method instead.  This keeps
+    videos as videos and photos as photos, unlike ``send_cached_media`` which
+    would turn every non-photo into a document.
+    """
+    if caption is None:
+        caption = source.caption or ""
+        caption_entities = source.caption_entities
+
+    if source.video:
+        return await telegram_call_with_flood_retry(
+            lambda: client.send_video(
+                chat_id, source.video.file_id,
+                caption=caption, caption_entities=caption_entities,
+                has_spoiler=has_spoiler,
+            ),
+            description, paced=True,
+        )
+    if source.photo:
+        return await telegram_call_with_flood_retry(
+            lambda: client.send_photo(
+                chat_id, source.photo.sizes[-1].file_id,
+                caption=caption, caption_entities=caption_entities,
+                has_spoiler=has_spoiler,
+            ),
+            description, paced=True,
+        )
+    if source.animation:
+        return await telegram_call_with_flood_retry(
+            lambda: client.send_animation(
+                chat_id, source.animation.file_id,
+                caption=caption, caption_entities=caption_entities,
+                has_spoiler=has_spoiler,
+            ),
+            description, paced=True,
+        )
+    if source.document:
+        return await telegram_call_with_flood_retry(
+            lambda: client.send_cached_media(
+                chat_id, source.document.file_id,
+                caption=caption, caption_entities=caption_entities,
+                has_spoiler=has_spoiler,
+            ),
+            description, paced=True,
+        )
+    if source.audio:
+        return await telegram_call_with_flood_retry(
+            lambda: client.send_audio(
+                chat_id, source.audio.file_id,
+                caption=caption, caption_entities=caption_entities,
+            ),
+            description, paced=True,
+        )
+    if source.voice:
+        return await telegram_call_with_flood_retry(
+            lambda: client.send_voice(
+                chat_id, source.voice.file_id,
+                caption=caption, caption_entities=caption_entities,
+            ),
+            description, paced=True,
+        )
+    if source.video_note:
+        return await telegram_call_with_flood_retry(
+            lambda: client.send_video_note(
+                chat_id, source.video_note.file_id,
+            ),
+            description, paced=True,
+        )
+    return await telegram_call_with_flood_retry(
+        lambda: source.copy(chat_id),
+        description, paced=True,
+    )
+
+
 search_sessions = {}
 SEARCH_PAGE_SIZE = 5
 SEARCH_SESSION_TTL = 60
@@ -2131,10 +2211,11 @@ async def random_video(client: Client, message: Message):
     doc = result[0]
     try:
         source = await client.get_messages(doc["chat_id"], doc["message_id"])
-        user_msg = await source.copy(
-            message.chat.id,
+        user_msg = await copy_cached_media(
+            client, message.chat.id, source,
             caption="",
             has_spoiler=message.chat.type == ChatType.PRIVATE,
+            description=f"copying random media to {message.chat.id}",
         )
     except Exception as e:
         logger.error(f"Random delivery failed for {user_id}: {e}")
@@ -2338,10 +2419,11 @@ async def search_callback(client: Client, callback_query):
         )
         try:
             source = await client.get_messages(doc["chat_id"], doc["message_id"])
-            user_msg = await source.copy(
-                callback_query.message.chat.id,
+            user_msg = await copy_cached_media(
+                client, callback_query.message.chat.id, source,
                 caption="",
                 has_spoiler=callback_query.message.chat.type == ChatType.PRIVATE,
+                description=f"copying searched file {message_id} to the user",
             )
         except Exception as e:
             logger.error(f"Failed to send searched file {message_id}: {e}")
@@ -3710,13 +3792,10 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
         was made by the user session.
         """
         source = await client.get_messages(DUMP_CHAT_ID, sent.id)
-        return await telegram_call_with_flood_retry(
-            lambda: source.copy(
-                message.chat.id,
-                has_spoiler=message.chat.type == ChatType.PRIVATE,
-            ),
-            f"copying {display_name} to the user chat",
-            paced=True,
+        return await copy_cached_media(
+            client, message.chat.id, source,
+            has_spoiler=message.chat.type == ChatType.PRIVATE,
+            description=f"copying {display_name} to the user chat",
         )
 
     async def deliver(sent):
@@ -4513,10 +4592,9 @@ async def get_now_callback(client, callback_query):
                 source = await client.get_messages(entry["chat_id"], entry["message_id"])
                 if not source or getattr(source, "empty", False):
                     continue
-                copied = await telegram_call_with_flood_retry(
-                    lambda: source.copy(user_id, has_spoiler=True),
-                    f"re-sending GET NOW media {i}/{total}",
-                    paced=True,
+                copied = await copy_cached_media(
+                    client, user_id, source, has_spoiler=True,
+                    description=f"re-sending GET NOW media {i}/{total}",
                 )
                 if copied:
                     pm_msgs.append(copied)
