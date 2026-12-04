@@ -833,11 +833,13 @@ async def send_link_log(client, user_id, first_name, url, is_folder,
     if done and dump_msgs:
         dump_link = await dump_message_link(client, dump_msgs[0])
 
-    # Keep the labels bold so the log is easy to scan. The dump link is also
-    # written into the body as a fallback: some mobile clients occasionally
-    # fail to render the inline URL button even though desktop shows it.
+    # Keep the labels bold so the log is easy to scan. The Terabox URL uses
+    # <code> so a tap copies it to the clipboard instead of opening a browser.
+    # The dump link is also written into the body as a fallback: some mobile
+    # clients occasionally fail to render the inline URL button even though
+    # desktop shows it.
     lines = [
-        f'<b>🔗 Link:</b> <a href="{safe_url}">{safe_url}</a>',
+        f'<b>🔗 Link:</b> <code>{safe_url}</code>',
         f'<b>👤 By:</b> <a href="{user_link}">{name}</a>',
         f'<b>🆔 ID/UserLink:</b> <a href="{user_link}">{user_link}</a>',
         f"<b>📦 Size:</b> {escape(str(size_text or 'Unknown'))}",
