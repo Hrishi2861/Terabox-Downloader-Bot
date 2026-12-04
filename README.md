@@ -34,6 +34,7 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
 
 - `/subscribe` or `/plans` shows the premium plans and payment buttons.
 - `/mystatus` shows your current plan, remaining free uses and reset time.
+- `/ping` replies with the bot's round-trip latency. Available to everyone.
 - `/random` sends a random indexed file.
 - `/search <keyword> [keyword] [keyword]` lists indexed filenames containing
   all supplied keywords. Search accepts one to three keywords and displays five
@@ -83,8 +84,9 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   that group/channel after delivery, including links that fail with an API
   error (rate limits, drag/drop failures, timeouts) or are cancelled. Each
   entry contains the link, the user's first name and `tg://user?id=…` link,
-  the total size, the type (`file`, `folder`, or `unknown` when the API never
-  returned usable metadata) and a `Done: ✅ Yes` / `Done: ❌ No` status. Successful entries
+  the filename, the total size, the type (`file`, `folder`, or `unknown` when
+  the API never returned usable metadata) and a `Done: ✅ Yes` /
+  `Done: ❌ No` status. Successful entries
   also get an **Open in Dump** button linking the dumped message (for folders,
   the first dumped file), plus a visible dump link in the message body as a
   fallback for clients that do not render inline buttons. The Terabox URL in

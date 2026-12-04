@@ -817,7 +817,7 @@ def folder_size_text(info):
 
 
 async def send_link_log(client, user_id, first_name, url, is_folder,
-                        size_text, done, dump_msgs=None):
+                        size_text, done, dump_msgs=None, filename=None):
     """Report a handled Terabox link to LINK_LOG_ID after delivery."""
     if LINK_LOG_ID is None:
         return
@@ -845,6 +845,7 @@ async def send_link_log(client, user_id, first_name, url, is_folder,
         f'<b>🔗 Link:</b> <code>{safe_url}</code>',
         f'<b>👤 By:</b> <a href="{user_link}">{name}</a>',
         f'<b>🆔 ID/UserLink:</b> <a href="{user_link}">{user_link}</a>',
+        f"<b>📄 Filename:</b> {escape(str(filename or 'Unknown'))}",
         f"<b>📦 Size:</b> {escape(str(size_text or 'Unknown'))}",
         f"<b>📁 Type:</b> {kind}",
         f"<b>{status_icon} Done:</b> {status_text}",
@@ -1615,6 +1616,21 @@ async def start_command(client: Client, message: Message):
             )
     else:
         await message.reply_text(final_msg, reply_markup=reply_markup)
+
+@app.on_message(filters.command("ping"))
+async def ping_command(client: Client, message: Message):
+    """Reply with the bot's round-trip latency. Open to every user."""
+    started = time.perf_counter()
+    reply = await message.reply_text("🏓 Pong!")
+    latency_ms = (time.perf_counter() - started) * 1000
+    try:
+        await reply.edit_text(
+            f"🏓 Pong!\n⚡ Latency: {latency_ms:.0f} ms",
+            parse_mode=None,
+        )
+    except Exception as e:
+        logger.warning(f"Could not update ping reply: {e}")
+
 
 @app.on_message(filters.command("dump"))
 async def dump_access(client: Client, message: Message):
@@ -5085,6 +5101,7 @@ async def start_folder_download(client, callback_query, session, files):
         await send_link_log(
             client, uid, first_name, url, True,
             folder_size_text(selected_info), False,
+            filename=info.get("filename"),
         )
         return
     except Exception as e:
@@ -5113,6 +5130,7 @@ async def start_folder_download(client, callback_query, session, files):
         client, uid, first_name, url, True,
         folder_size_text(selected_info), folder_done,
         (folder_result or {}).get("dump_msgs") or [],
+        filename=info.get("filename"),
     )
     try:
         await status_message.delete()
@@ -5238,6 +5256,7 @@ async def handle_message(client: Client, message: Message):
             info.get("isdir") if isinstance(info.get("isdir"), bool) else None,
             folder_size_text(info) if info.get("isdir") else info.get("size") or "Unknown",
             False,
+            filename=info.get("filename"),
         )
         return
 
@@ -5261,6 +5280,7 @@ async def handle_message(client: Client, message: Message):
             await send_link_log(
                 client, user_id, message.from_user.first_name, url,
                 True, folder_size_text(info), False,
+                filename=info.get("filename"),
             )
             return
 
@@ -5311,6 +5331,7 @@ async def handle_message(client: Client, message: Message):
                 await send_link_log(
                     client, user_id, message.from_user.first_name, url,
                     False, info.get("size") or "Unknown", False,
+                    filename=info.get("filename"),
                 )
                 return
             if not reserved:
@@ -5324,6 +5345,7 @@ async def handle_message(client: Client, message: Message):
                 await send_link_log(
                     client, user_id, message.from_user.first_name, url,
                     False, info.get("size") or "Unknown", False,
+                    filename=info.get("filename"),
                 )
                 return
 
@@ -5349,6 +5371,7 @@ async def handle_message(client: Client, message: Message):
             await send_link_log(
                 client, user_id, message.from_user.first_name, url,
                 False, info.get("size") or "Unknown", False,
+                filename=info.get("filename"),
             )
             return
         except Exception as e:
@@ -5374,6 +5397,7 @@ async def handle_message(client: Client, message: Message):
             client, user_id, message.from_user.first_name, url, False,
             info.get("size") or "Unknown", single_done,
             result.get("dump_msgs") or [],
+            filename=info.get("filename"),
         )
 
     release_task(task, status_message)
@@ -5446,6 +5470,7 @@ def setup_command_menu():
     }
     private_commands = [
         {"command": "start", "description": "Start the Bot"},
+        {"command": "ping", "description": "Ping the bot and check latency"},
         {"command": "user_settings", "description": "User Specific Settings"},
         {"command": "random", "description": "Get Random Media from Dump Channel"},
         {"command": "search", "description": "Search a Video in Dump Channel"},
