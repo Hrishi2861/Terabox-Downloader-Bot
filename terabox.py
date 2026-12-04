@@ -825,7 +825,10 @@ async def send_link_log(client, user_id, first_name, url, is_folder,
     name = escape(str(first_name or "User"))
     user_link = f"tg://user?id={user_id}"
     safe_url = escape(str(url))
-    kind = "folder" if is_folder else "file"
+    if is_folder is None:
+        kind = "unknown"
+    else:
+        kind = "folder" if is_folder else "file"
     status_icon = "✅" if done else "❌"
     status_text = "Yes" if done else "No"
 
@@ -5079,6 +5082,10 @@ async def start_folder_download(client, callback_query, session, files):
         await client.send_message(
             message.chat.id, t(uid, "folder_cancelled")
         )
+        await send_link_log(
+            client, uid, first_name, url, True,
+            folder_size_text(selected_info), False,
+        )
         return
     except Exception as e:
         logger.exception(f"Folder processing failed: {e}")
@@ -5211,6 +5218,11 @@ async def handle_message(client: Client, message: Message):
         else:
             reason = t(user_id, "download_failed")
         await message.reply_text(reason[:3500], parse_mode=None)
+        # Log the link even though the API never returned usable metadata.
+        await send_link_log(
+            client, user_id, message.from_user.first_name, url,
+            None, "Unknown", False,
+        )
         return
 
     if task.cancelled:
@@ -5221,6 +5233,12 @@ async def handle_message(client: Client, message: Message):
         except Exception:
             pass
         await client.send_message(message.chat.id, "❌ Task cancelled.")
+        await send_link_log(
+            client, user_id, message.from_user.first_name, url,
+            info.get("isdir") if isinstance(info.get("isdir"), bool) else None,
+            folder_size_text(info) if info.get("isdir") else info.get("size") or "Unknown",
+            False,
+        )
         return
 
     # A new valid link supersedes the previous GET NOW prompt.
@@ -5239,6 +5257,10 @@ async def handle_message(client: Client, message: Message):
                 message.chat.id,
                 t(user_id, "folder_empty"),
                 parse_mode=None,
+            )
+            await send_link_log(
+                client, user_id, message.from_user.first_name, url,
+                True, folder_size_text(info), False,
             )
             return
 
@@ -5286,6 +5308,10 @@ async def handle_message(client: Client, message: Message):
                     pass
                 release_task(task, status_message)
                 await message.reply_text(t(user_id, "mongo_missing"))
+                await send_link_log(
+                    client, user_id, message.from_user.first_name, url,
+                    False, info.get("size") or "Unknown", False,
+                )
                 return
             if not reserved:
                 try:
@@ -5295,6 +5321,10 @@ async def handle_message(client: Client, message: Message):
                     pass
                 release_task(task, status_message)
                 await send_daily_limit(client, message, user_id, "terabox")
+                await send_link_log(
+                    client, user_id, message.from_user.first_name, url,
+                    False, info.get("size") or "Unknown", False,
+                )
                 return
 
         try:
@@ -5316,6 +5346,10 @@ async def handle_message(client: Client, message: Message):
             except Exception:
                 pass
             await client.send_message(message.chat.id, "❌ Task cancelled.")
+            await send_link_log(
+                client, user_id, message.from_user.first_name, url,
+                False, info.get("size") or "Unknown", False,
+            )
             return
         except Exception as e:
             logger.exception(f"Single-file processing failed: {e}")

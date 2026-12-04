@@ -80,9 +80,11 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   working prompt; sending another link deletes it. The prompt is persisted
   in MongoDB, so it still appears if the bot restarts.
 - When `LINK_LOG_ID` is set, the bot reports every handled Terabox link to
-  that group/channel after delivery. Each entry contains the link, the user's
-  first name and `tg://user?id=…` link, the total size, the type (`file` or
-  `folder`) and a `Done: ✅ Yes` / `Done: ❌ No` status. Successful entries
+  that group/channel after delivery, including links that fail with an API
+  error (rate limits, drag/drop failures, timeouts) or are cancelled. Each
+  entry contains the link, the user's first name and `tg://user?id=…` link,
+  the total size, the type (`file`, `folder`, or `unknown` when the API never
+  returned usable metadata) and a `Done: ✅ Yes` / `Done: ❌ No` status. Successful entries
   also get an **Open in Dump** button linking the dumped message (for folders,
   the first dumped file), plus a visible dump link in the message body as a
   fallback for clients that do not render inline buttons. The Terabox URL in
