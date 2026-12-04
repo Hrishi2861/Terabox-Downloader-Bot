@@ -2461,3 +2461,28 @@ FOLDER_SELECTION_TRANSLATIONS = {
 
 for _code, _extra in FOLDER_SELECTION_TRANSLATIONS.items():
     TRANSLATIONS.setdefault(_code, {}).update(_extra)
+
+
+FOLDER_ACTION_TRANSLATIONS = {
+    "en": {"btn_select_all": "✓ Select all", "btn_deselect_all": "✗ Deselect all"},
+    "hi": {"btn_select_all": "✓ सभी चुनें", "btn_deselect_all": "✗ सभी हटाएँ"},
+    "mr": {"btn_select_all": "✓ सर्व निवडा", "btn_deselect_all": "✗ सर्व काढा"},
+    "bn": {"btn_select_all": "✓ সব নির্বাচন করুন", "btn_deselect_all": "✗ সব অনির্বাচন করুন"},
+    "ta": {"btn_select_all": "✓ அனைத்தையும் தேர்ந்தெடு", "btn_deselect_all": "✗ அனைத்தையும் நீக்கு"},
+    "te": {"btn_select_all": "✓ అన్నీ ఎంచుకోండి", "btn_deselect_all": "✗ అన్నీ తీసివేయండి"},
+    "kn": {"btn_select_all": "✓ ಎಲ್ಲವನ್ನೂ ಆಯ್ಕೆಮಾಡಿ", "btn_deselect_all": "✗ ಎಲ್ಲವನ್ನೂ ತೆಗೆದುಹಾಕಿ"},
+    "ml": {"btn_select_all": "✓ എല്ലാം തിരഞ്ഞെടുക്കുക", "btn_deselect_all": "✗ എല്ലാം മാറ്റുക"},
+    "ur": {"btn_select_all": "✓ سب منتخب کریں", "btn_deselect_all": "✗ سب غیر منتخب کریں"},
+    "pa": {"btn_select_all": "✓ ਸਭ ਚੁਣੋ", "btn_deselect_all": "✗ ਸਭ ਹਟਾਓ"},
+    "gu": {"btn_select_all": "✓ બધું પસંદ કરો", "btn_deselect_all": "✗ બધું દૂર કરો"},
+    "es": {"btn_select_all": "✓ Seleccionar todo", "btn_deselect_all": "✗ Deseleccionar todo"},
+    "fr": {"btn_select_all": "✓ Tout sélectionner", "btn_deselect_all": "✗ Tout désélectionner"},
+    "de": {"btn_select_all": "✓ Alle auswählen", "btn_deselect_all": "✗ Alle abwählen"},
+    "it": {"btn_select_all": "✓ Seleziona tutto", "btn_deselect_all": "✗ Deseleziona tutto"},
+    "ja": {"btn_select_all": "✓ すべて選択", "btn_deselect_all": "✗ すべて解除"},
+    "ko": {"btn_select_all": "✓ 모두 선택", "btn_deselect_all": "✗ 모두 해제"},
+    "zh": {"btn_select_all": "✓ 全选", "btn_deselect_all": "✗ 取消全选"},
+}
+
+for _code, _extra in FOLDER_ACTION_TRANSLATIONS.items():
+    TRANSLATIONS.setdefault(_code, {}).update(_extra)

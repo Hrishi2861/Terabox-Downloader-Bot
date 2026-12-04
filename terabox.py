@@ -3434,6 +3434,18 @@ def build_folder_files_keyboard(token, uid, session):
     ])
     rows.append([
         InlineKeyboardButton(
+            t(uid, "btn_select_all"),
+            callback_data=f"fs:{token}:allsel",
+            style=ButtonStyle.PRIMARY,
+        ),
+        InlineKeyboardButton(
+            t(uid, "btn_deselect_all"),
+            callback_data=f"fs:{token}:none",
+            style=ButtonStyle.PRIMARY,
+        ),
+    ])
+    rows.append([
+        InlineKeyboardButton(
             t(uid, "btn_download_now"),
             callback_data=f"fs:{token}:now",
             style=ButtonStyle.SUCCESS,
@@ -3587,6 +3599,26 @@ async def folder_select_callback(client, callback_query):
             session["selected"].discard(index)
         else:
             session["selected"].add(index)
+        await callback_query.message.edit_text(
+            folder_selection_text(uid, session),
+            reply_markup=build_folder_files_keyboard(token, uid, session),
+            parse_mode=None,
+        )
+        await callback_query.answer()
+        return
+
+    if action == "allsel":
+        session["selected"] = set(range(len(session["files"])))
+        await callback_query.message.edit_text(
+            folder_selection_text(uid, session),
+            reply_markup=build_folder_files_keyboard(token, uid, session),
+            parse_mode=None,
+        )
+        await callback_query.answer()
+        return
+
+    if action == "none":
+        session["selected"].clear()
         await callback_query.message.edit_text(
             folder_selection_text(uid, session),
             reply_markup=build_folder_files_keyboard(token, uid, session),
