@@ -10,6 +10,9 @@ RUN if [ "$(id -u)" = "0" ] && command -v apt-get >/dev/null 2>&1; then \
         rm -rf /var/lib/apt/lists/*; \
     fi
 COPY requirements.txt .
+# Rebuild the venv from scratch so no files from the base image's PyroFork
+# install remain behind after switching to PyroTGFork.
+RUN rm -rf .venv
 RUN uv venv
 RUN uv pip install --no-cache-dir -r requirements.txt
 COPY . .

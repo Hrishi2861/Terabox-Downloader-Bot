@@ -7,7 +7,7 @@ import logging
 import math
 from pyrogram import Client, filters, idle, StopPropagation
 from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
-from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
+from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode, ButtonStyle
 from pyrogram.errors import FloodWait
 from pymongo import MongoClient
 from pymongo.errors import DuplicateKeyError
@@ -302,18 +302,24 @@ def build_upgrade_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(
             "💾 Permanent — ₹250 / 2.75 USDT",
-            callback_data="plans:dump"
+            callback_data="plans:dump",
+            style=ButtonStyle.PRIMARY
         )],
         [InlineKeyboardButton(
             "⭐ 1 Month — ₹59 UPI",
-            callback_data="plans:sub"
+            callback_data="plans:sub",
+            style=ButtonStyle.PRIMARY
         )]
     ])
 
 
 def build_plan_back_keyboard():
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("← Back to plans", callback_data="plans:menu")
+        InlineKeyboardButton(
+            "← Back to plans",
+            callback_data="plans:menu",
+            style=ButtonStyle.DANGER
+        )
     ]])
 
 
@@ -328,11 +334,13 @@ def build_dump_payment_keyboard(user_id):
     return InlineKeyboardMarkup([[
         InlineKeyboardButton(
             DUMP_METHOD_LABELS["binance"],
-            callback_data=f"dump:binance:{user_id}"
+            callback_data=f"dump:binance:{user_id}",
+            style=ButtonStyle.PRIMARY
         ),
         InlineKeyboardButton(
             DUMP_METHOD_LABELS["upi"],
-            callback_data=f"dump:upi:{user_id}"
+            callback_data=f"dump:upi:{user_id}",
+            style=ButtonStyle.PRIMARY
         )
     ]])
 
@@ -341,11 +349,13 @@ def build_dump_qr_keyboard(payment_method, user_id):
     return InlineKeyboardMarkup([[
         InlineKeyboardButton(
             "← Back",
-            callback_data=f"dump:back:{user_id}"
+            callback_data=f"dump:back:{user_id}",
+            style=ButtonStyle.DANGER
         ),
         InlineKeyboardButton(
             DUMP_METHOD_LABELS[other_method],
-            callback_data=f"dump:{other_method}:{user_id}"
+            callback_data=f"dump:{other_method}:{user_id}",
+            style=ButtonStyle.PRIMARY
         )
     ]])
 
@@ -754,7 +764,11 @@ async def send_link_log(client, user_id, first_name, url, is_folder,
     reply_markup = None
     if dump_link:
         reply_markup = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("📥 Open in Dump", url=dump_link)]]
+            [[InlineKeyboardButton(
+                "📥 Open in Dump",
+                url=dump_link,
+                style=ButtonStyle.SUCCESS
+            )]]
         )
 
     try:
@@ -930,6 +944,7 @@ async def process_due_delivery(doc):
                         InlineKeyboardButton(
                             t(user_id, "btn_get_now"),
                             callback_data=f"getnow:{doc['_id']}",
+                            style=ButtonStyle.SUCCESS,
                         )
                     ]]),
                     parse_mode=None,
@@ -1104,11 +1119,31 @@ async def build_settings_status(client, uid):
 
 def build_settings_menu_keyboard(token):
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🌐 Language/भाषा", callback_data=f"us:open:{token}")],
-        [InlineKeyboardButton("🖼️ Thumbnail", callback_data=f"us:thumb:{token}")],
-        [InlineKeyboardButton("📥 Leech Destination", callback_data=f"us:dest:{token}")],
-        [InlineKeyboardButton("📁 Folder Settings", callback_data=f"us:folder:{token}")],
-        [InlineKeyboardButton("❌ Close", callback_data=f"us:close:{token}")],
+        [InlineKeyboardButton(
+            "🌐 Language/भाषा",
+            callback_data=f"us:open:{token}",
+            style=ButtonStyle.PRIMARY
+        )],
+        [InlineKeyboardButton(
+            "🖼️ Thumbnail",
+            callback_data=f"us:thumb:{token}",
+            style=ButtonStyle.PRIMARY
+        )],
+        [InlineKeyboardButton(
+            "📥 Leech Destination",
+            callback_data=f"us:dest:{token}",
+            style=ButtonStyle.PRIMARY
+        )],
+        [InlineKeyboardButton(
+            "📁 Folder Settings",
+            callback_data=f"us:folder:{token}",
+            style=ButtonStyle.PRIMARY
+        )],
+        [InlineKeyboardButton(
+            "❌ Close",
+            callback_data=f"us:close:{token}",
+            style=ButtonStyle.DANGER
+        )],
     ])
 
 def build_folder_submenu_keyboard(token, mode, uid):
@@ -1116,43 +1151,97 @@ def build_folder_submenu_keyboard(token, mode, uid):
     single_label = ("✅ " if mode == "single" else "") + t(uid, "folder_single")
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton(zip_label, callback_data=f"us:folderset:{token}:zip"),
-            InlineKeyboardButton(single_label, callback_data=f"us:folderset:{token}:single"),
+            InlineKeyboardButton(
+                zip_label,
+                callback_data=f"us:folderset:{token}:zip",
+                style=(
+                    ButtonStyle.SUCCESS if mode == "zip"
+                    else ButtonStyle.PRIMARY
+                )
+            ),
+            InlineKeyboardButton(
+                single_label,
+                callback_data=f"us:folderset:{token}:single",
+                style=(
+                    ButtonStyle.SUCCESS if mode == "single"
+                    else ButtonStyle.PRIMARY
+                )
+            ),
         ],
-        [InlineKeyboardButton("← Back", callback_data=f"us:back:{token}")],
+        [InlineKeyboardButton(
+            "← Back",
+            callback_data=f"us:back:{token}",
+            style=ButtonStyle.DANGER
+        )],
     ])
 
 def build_thumb_submenu_keyboard(token, has_thumb=False):
     rows = []
     if has_thumb:
         rows.append([
-            InlineKeyboardButton("🖼️ Set", callback_data=f"us:thumbset:{token}"),
-            InlineKeyboardButton("🗑️ Remove", callback_data=f"us:thumbdel:{token}")
+            InlineKeyboardButton(
+                "🖼️ Set",
+                callback_data=f"us:thumbset:{token}",
+                style=ButtonStyle.PRIMARY
+            ),
+            InlineKeyboardButton(
+                "🗑️ Remove",
+                callback_data=f"us:thumbdel:{token}",
+                style=ButtonStyle.DANGER
+            )
         ])
     else:
         rows.append([
-            InlineKeyboardButton("🖼️ Set", callback_data=f"us:thumbset:{token}")
+            InlineKeyboardButton(
+                "🖼️ Set",
+                callback_data=f"us:thumbset:{token}",
+                style=ButtonStyle.PRIMARY
+            )
         ])
-    rows.append([InlineKeyboardButton("← Back", callback_data=f"us:back:{token}")])
+    rows.append([InlineKeyboardButton(
+        "← Back",
+        callback_data=f"us:back:{token}",
+        style=ButtonStyle.DANGER
+    )])
     return InlineKeyboardMarkup(rows)
 
 def build_dest_submenu_keyboard(token, has_dest=False):
     rows = []
     if has_dest:
         rows.append([
-            InlineKeyboardButton("📥 Set", callback_data=f"us:destset:{token}"),
-            InlineKeyboardButton("🗑️ Remove", callback_data=f"us:destdel:{token}")
+            InlineKeyboardButton(
+                "📥 Set",
+                callback_data=f"us:destset:{token}",
+                style=ButtonStyle.PRIMARY
+            ),
+            InlineKeyboardButton(
+                "🗑️ Remove",
+                callback_data=f"us:destdel:{token}",
+                style=ButtonStyle.DANGER
+            )
         ])
     else:
         rows.append([
-            InlineKeyboardButton("📥 Set", callback_data=f"us:destset:{token}")
+            InlineKeyboardButton(
+                "📥 Set",
+                callback_data=f"us:destset:{token}",
+                style=ButtonStyle.PRIMARY
+            )
         ])
-    rows.append([InlineKeyboardButton("← Back", callback_data=f"us:back:{token}")])
+    rows.append([InlineKeyboardButton(
+        "← Back",
+        callback_data=f"us:back:{token}",
+        style=ButtonStyle.DANGER
+    )])
     return InlineKeyboardMarkup(rows)
 
 def build_settings_back_keyboard(token):
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("← Back", callback_data=f"us:back:{token}")],
+        [InlineKeyboardButton(
+            "← Back",
+            callback_data=f"us:back:{token}",
+            style=ButtonStyle.DANGER
+        )],
     ])
 
 def build_language_grid_keyboard(token, selected):
@@ -1161,7 +1250,12 @@ def build_language_grid_keyboard(token, selected):
     for code, name in LANGUAGES:
         label = ("✅ " + name) if code == selected else name
         row.append(InlineKeyboardButton(
-            label, callback_data=f"us:lang:{token}:{code}"
+            label,
+            callback_data=f"us:lang:{token}:{code}",
+            style=(
+                ButtonStyle.SUCCESS if code == selected
+                else ButtonStyle.PRIMARY
+            )
         ))
         if len(row) == 2:
             rows.append(row)
@@ -1174,10 +1268,14 @@ def build_language_grid_keyboard(token, selected):
             or TRANSLATIONS["en"]["confirm"]
         )
         rows.append([InlineKeyboardButton(
-            confirm_label, callback_data=f"us:confirm:{token}"
+            confirm_label,
+            callback_data=f"us:confirm:{token}",
+            style=ButtonStyle.SUCCESS
         )])
     rows.append([InlineKeyboardButton(
-        "← Back", callback_data=f"us:back:{token}"
+        "← Back",
+        callback_data=f"us:back:{token}",
+        style=ButtonStyle.DANGER
     )])
     return InlineKeyboardMarkup(rows)
 
@@ -1227,7 +1325,8 @@ def build_search_keyboard(token, results, page, total_pages):
         rows.append([
             InlineKeyboardButton(
                 filename_button_text(file_name),
-                callback_data=f"search:file:{token}:{doc['message_id']}"
+                callback_data=f"search:file:{token}:{doc['message_id']}",
+                style=ButtonStyle.PRIMARY
             )
         ])
 
@@ -1240,12 +1339,21 @@ def build_search_keyboard(token, results, page, total_pages):
         if page < total_pages - 1 else f"search:noop:{token}"
     )
     rows.append([
-        InlineKeyboardButton("←", callback_data=previous_callback),
+        InlineKeyboardButton(
+            "←",
+            callback_data=previous_callback,
+            style=ButtonStyle.DANGER
+        ),
         InlineKeyboardButton(
             f"{page + 1}/{total_pages}",
-            callback_data=f"search:noop:{token}"
+            callback_data=f"search:noop:{token}",
+            style=ButtonStyle.PRIMARY
         ),
-        InlineKeyboardButton("→", callback_data=next_callback)
+        InlineKeyboardButton(
+            "→",
+            callback_data=next_callback,
+            style=ButtonStyle.PRIMARY
+        )
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -1374,18 +1482,25 @@ async def periodic_reindex():
 async def start_command(client: Client, message: Message):
     uid = message.from_user.id
     join_button = InlineKeyboardButton(
-        t(uid, "btn_join"), url="https://t.me/jetmirror"
+        t(uid, "btn_join"),
+        url="https://t.me/jetmirror",
+        style=ButtonStyle.PRIMARY
     )
     developer_button = InlineKeyboardButton(
-        t(uid, "btn_developer"), url="https://t.me/rtx5069"
+        t(uid, "btn_developer"),
+        url="https://t.me/rtx5069",
+        style=ButtonStyle.PRIMARY
     )
     repo69 = InlineKeyboardButton(
         t(uid, "btn_repo"),
-        url="https://github.com/Hrishi2861/Terabox-Downloader-Bot"
+        url="https://github.com/Hrishi2861/Terabox-Downloader-Bot",
+        style=ButtonStyle.PRIMARY
     )
     user_mention = message.from_user.mention
     plans_button = InlineKeyboardButton(
-        "⭐ Plans / Subscribe", callback_data="plans:menu"
+        "⭐ Plans / Subscribe",
+        callback_data="plans:menu",
+        style=ButtonStyle.PRIMARY
     )
     reply_markup = InlineKeyboardMarkup([
         [join_button, developer_button],
@@ -2432,7 +2547,11 @@ def set_bot_access(enabled):
 
 def maintenance_keyboard():
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("💬 Join Discussion Group", url=MAINTENANCE_GROUP_URL)
+        InlineKeyboardButton(
+            "💬 Join Discussion Group",
+            url=MAINTENANCE_GROUP_URL,
+            style=ButtonStyle.PRIMARY
+        )
     ]])
 
 
@@ -2440,8 +2559,22 @@ def build_access_keyboard():
     on_text = "✅ On" if BOT_ACCESS_ENABLED else "On"
     off_text = "✅ Off" if not BOT_ACCESS_ENABLED else "Off"
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton(on_text, callback_data=ACCESS_CALLBACK_ON),
-        InlineKeyboardButton(off_text, callback_data=ACCESS_CALLBACK_OFF),
+        InlineKeyboardButton(
+            on_text,
+            callback_data=ACCESS_CALLBACK_ON,
+            style=(
+                ButtonStyle.SUCCESS if BOT_ACCESS_ENABLED
+                else ButtonStyle.PRIMARY
+            )
+        ),
+        InlineKeyboardButton(
+            off_text,
+            callback_data=ACCESS_CALLBACK_OFF,
+            style=(
+                ButtonStyle.SUCCESS if not BOT_ACCESS_ENABLED
+                else ButtonStyle.PRIMARY
+            )
+        ),
     ]])
 
 
@@ -4294,7 +4427,11 @@ async def handle_message(client: Client, message: Message):
     else:
         is_member = await is_user_member(client, user_id)
         if not is_member:
-            join_button = InlineKeyboardButton("ᴊᴏɪɴ ❤️🚀", url="https://t.me/jetmirror")
+            join_button = InlineKeyboardButton(
+                "ᴊᴏɪɴ ❤️🚀",
+                url="https://t.me/jetmirror",
+                style=ButtonStyle.PRIMARY
+            )
             reply_markup = InlineKeyboardMarkup([[join_button]])
             await message.reply_text(
                 t(user_id, "must_join"), reply_markup=reply_markup
