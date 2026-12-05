@@ -8,8 +8,10 @@ import math
 from pyrogram import Client, filters, idle, StopPropagation, StopTransmission
 from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode, ButtonStyle
-from pyrogram.errors import FloodWait
-from pymongo import MongoClient
+from pyrogram.errors import (
+    FloodWait, InputUserDeactivated, PeerIdInvalid, UserIsBlocked,
+)
+from pymongo import MongoClient, UpdateOne
 from pymongo.errors import DuplicateKeyError
 from pyrogram.enums import MessagesFilter
 import time
@@ -166,6 +168,8 @@ if MONGO_URI and INDEX_CHAT_ID:
     deliveries_col.create_index([("user_id", 1), ("active", 1)])
     deliveries_col.create_index([("state", 1), ("delete_at", 1)])
     deliveries_col.create_index("created_at", expireAfterSeconds=30 * 86400)
+    broadcasts_col = db["broadcasts"]
+    broadcasts_col.create_index("created_at")
     logger.info("MongoDB connected")
 else:
     mongo_client = None
@@ -176,6 +180,7 @@ else:
     users_col = None
     settings_col = None
     deliveries_col = None
+    broadcasts_col = None
     INDEX_CHAT_ID = None
 
 app = Client("jetbot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
@@ -1134,6 +1139,136 @@ def set_user_lang(user_id, code):
             )
         except Exception as e:
             logger.warning(f"Could not save language for user {user_id}: {e}")
+
+USER_TRACK_CACHE = {}
+USER_TRACK_INTERVAL = 6 * 3600
+
+
+def touch_user(user):
+    """Remember every private user so broadcasts can reach them later."""
+    if user is None or getattr(user, "is_bot", False):
+        return
+    uid = getattr(user, "id", None)
+    if not uid:
+        return
+    now = time.time()
+    if now - USER_TRACK_CACHE.get(uid, 0) < USER_TRACK_INTERVAL:
+        return
+    USER_TRACK_CACHE[uid] = now
+    if users_col is None:
+        return
+    try:
+        users_col.update_one(
+            {"user_id": uid},
+            {
+                "$set": {
+                    "first_name": getattr(user, "first_name", None),
+                    "username": getattr(user, "username", None),
+                    "last_seen": datetime.now(timezone.utc),
+                    "blocked": False,
+                },
+                "$setOnInsert": {"first_seen": datetime.now(timezone.utc)},
+            },
+            upsert=True,
+        )
+    except Exception as e:
+        logger.warning(f"Could not track user {uid}: {e}")
+
+
+def mark_user_blocked(uid):
+    if users_col is None:
+        return
+    try:
+        users_col.update_one(
+            {"user_id": uid},
+            {"$set": {
+                "blocked": True,
+                "blocked_at": datetime.now(timezone.utc),
+            }},
+        )
+    except Exception as e:
+        logger.warning(f"Could not mark user {uid} as blocked: {e}")
+
+
+def backfill_user_registry():
+    """Seed the users collection from history so old users are not missed."""
+    if users_col is None:
+        return 0
+    ids = set()
+    for col in (premium_col, usage_col, deliveries_col):
+        if col is None:
+            continue
+        try:
+            ids.update(
+                uid for uid in col.distinct("user_id")
+                if isinstance(uid, int) and uid > 0
+            )
+        except Exception as e:
+            logger.warning(f"Could not read user ids from a collection: {e}")
+    ids.discard(OWNER_ID)
+    if not ids:
+        return 0
+    now = datetime.now(timezone.utc)
+    ops = [
+        UpdateOne(
+            {"user_id": uid},
+            {"$setOnInsert": {"user_id": uid, "first_seen": now}},
+            upsert=True,
+        )
+        for uid in sorted(ids)
+    ]
+    for start in range(0, len(ops), 500):
+        try:
+            users_col.bulk_write(ops[start:start + 500], ordered=False)
+        except Exception as e:
+            logger.warning(f"Could not backfill users: {e}")
+    return len(ids)
+
+
+def active_premium_ids():
+    if premium_col is None:
+        return set()
+    ids = set()
+    try:
+        for record in premium_col.find(
+            {}, {"user_id": 1, "plan": 1, "expires_at": 1}
+        ):
+            uid = record.get("user_id")
+            if not isinstance(uid, int):
+                continue
+            expiry = to_utc(record.get("expires_at"))
+            if record_is_permanent(record) or (expiry and expiry > utcnow()):
+                ids.add(uid)
+    except Exception as e:
+        logger.warning(f"Could not load premium users: {e}")
+    return ids
+
+
+def collect_broadcast_audience(audience, custom_ids=None):
+    if audience == "custom":
+        return sorted({
+            uid for uid in (custom_ids or [])
+            if isinstance(uid, int) and uid > 0
+        })
+    if users_col is None:
+        return []
+    try:
+        docs = users_col.find({}, {"user_id": 1, "blocked": 1})
+        ids = {
+            doc.get("user_id") for doc in docs
+            if isinstance(doc.get("user_id"), int)
+            and not doc.get("blocked")
+        }
+    except Exception as e:
+        logger.warning(f"Could not load broadcast audience: {e}")
+        return []
+    ids.discard(OWNER_ID)
+    if audience == "premium":
+        ids &= active_premium_ids()
+    elif audience == "free":
+        ids -= active_premium_ids()
+    return sorted(ids)
+
 
 def t(user_id, key, **kwargs):
     code = get_user_lang(user_id)
@@ -2719,6 +2854,7 @@ private_callback_filter = filters.create(_private_callback_filter)
 @app.on_message(private_message_filter, group=-4)
 async def bot_access_message_guard(client, message):
     """When access is OFF, block every non-owner in PM."""
+    touch_user(getattr(message, "from_user", None))
     if BOT_ACCESS_ENABLED:
         return
     user = getattr(message, "from_user", None)
@@ -2740,6 +2876,7 @@ async def bot_access_message_guard(client, message):
 @app.on_callback_query(private_callback_filter, group=-4)
 async def bot_access_callback_guard(client, callback_query):
     """When access is OFF, block every non-owner button press in PM."""
+    touch_user(getattr(callback_query, "from_user", None))
     if BOT_ACCESS_ENABLED:
         return
     user = getattr(callback_query, "from_user", None)
@@ -2784,6 +2921,1000 @@ async def access_callback(client, callback_query):
         )
     except Exception as e:
         logger.warning(f"Could not update access message: {e}")
+
+
+# ---------------------------------------------------------------------------
+# Broadcast composer
+# ---------------------------------------------------------------------------
+BROADCAST_TTL = 30 * 60
+BROADCAST_DELAY = 0.05
+BROADCAST_MAX_BUTTONS = 100
+BROADCAST_MAX_PER_ROW = 3
+BROADCAST_TEXT_LIMIT = 4096
+
+BROADCAST_STYLES = {
+    "blue": ButtonStyle.PRIMARY,
+    "primary": ButtonStyle.PRIMARY,
+    "green": ButtonStyle.SUCCESS,
+    "success": ButtonStyle.SUCCESS,
+    "red": ButtonStyle.DANGER,
+    "danger": ButtonStyle.DANGER,
+    "default": None,
+    "none": None,
+}
+
+broadcast_sessions = {}
+broadcast_by_owner = {}
+
+
+def broadcast_format_label(parse_mode):
+    return "Markdown" if parse_mode == "markdown" else "HTML"
+
+
+def broadcast_parse_mode(session):
+    if session.get("parse_mode") == "markdown":
+        return ParseMode.MARKDOWN
+    return ParseMode.HTML
+
+
+def broadcast_audience_label(audience):
+    return {
+        "all": "All users",
+        "premium": "Premium users",
+        "free": "Free users",
+        "custom": "Custom IDs",
+    }.get(audience, "Not selected")
+
+
+def broadcast_cancel_keyboard(token):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "❌ Cancel",
+            callback_data=f"bc:{token}:cancel",
+            style=ButtonStyle.DANGER,
+        )
+    ]])
+
+
+def broadcast_audience_keyboard(token, parse_mode):
+    html_style = (
+        ButtonStyle.SUCCESS if parse_mode == "html" else ButtonStyle.PRIMARY
+    )
+    md_style = (
+        ButtonStyle.SUCCESS if parse_mode == "markdown" else ButtonStyle.PRIMARY
+    )
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "👥 All users", callback_data=f"bc:{token}:aud:all",
+                style=ButtonStyle.PRIMARY,
+            ),
+            InlineKeyboardButton(
+                "⭐ Premium", callback_data=f"bc:{token}:aud:premium",
+                style=ButtonStyle.PRIMARY,
+            ),
+            InlineKeyboardButton(
+                "🆓 Free", callback_data=f"bc:{token}:aud:free",
+                style=ButtonStyle.PRIMARY,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "✏️ Custom IDs", callback_data=f"bc:{token}:aud:custom",
+                style=ButtonStyle.PRIMARY,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "HTML", callback_data=f"bc:{token}:fmt:html",
+                style=html_style,
+            ),
+            InlineKeyboardButton(
+                "Markdown", callback_data=f"bc:{token}:fmt:markdown",
+                style=md_style,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "❌ Cancel", callback_data=f"bc:{token}:cancel",
+                style=ButtonStyle.DANGER,
+            ),
+        ],
+    ])
+
+
+def broadcast_preview_keyboard(token, count):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                f"✅ Send to {count:,} users",
+                callback_data=f"bc:{token}:send",
+                style=ButtonStyle.SUCCESS,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "✏️ Edit text", callback_data=f"bc:{token}:edittext",
+                style=ButtonStyle.PRIMARY,
+            ),
+            InlineKeyboardButton(
+                "🔘 Edit buttons", callback_data=f"bc:{token}:editbtn",
+                style=ButtonStyle.PRIMARY,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "👥 Change audience", callback_data=f"bc:{token}:audmenu",
+                style=ButtonStyle.PRIMARY,
+            ),
+            InlineKeyboardButton(
+                "❌ Cancel", callback_data=f"bc:{token}:cancel",
+                style=ButtonStyle.DANGER,
+            ),
+        ],
+    ])
+
+
+def broadcast_buttons_from_rows(rows):
+    keyboard = []
+    for row in rows or []:
+        keyboard_row = []
+        for item in row:
+            kwargs = {"text": item["text"], "url": item["url"]}
+            style = BROADCAST_STYLES.get(item.get("color"))
+            if style is not None:
+                kwargs["style"] = style
+            keyboard_row.append(InlineKeyboardButton(**kwargs))
+        if keyboard_row:
+            keyboard.append(keyboard_row)
+    return InlineKeyboardMarkup(keyboard) if keyboard else None
+
+
+def _split_broadcast_button(segment):
+    for sep in (" — ", " – ", " - "):
+        if sep in segment:
+            title, url = segment.rsplit(sep, 1)
+            if url.strip().startswith(("http://", "https://", "tg://")):
+                return title.strip(), url.strip()
+    match = re.match(r"^(.*?)\s*[—–]\s*(\S+)$", segment)
+    if match and match.group(2).startswith(("http://", "https://", "tg://")):
+        return match.group(1).strip(), match.group(2).strip()
+    return None, None
+
+
+def parse_broadcast_buttons(text):
+    """Parse ControllerBot-style URL buttons with optional ::colour tags."""
+    rows = []
+    errors = []
+    total = 0
+
+    for line_no, raw_line in enumerate((text or "").splitlines(), 1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        segments = re.split(r"\s*\|\s*", line)
+        if len(segments) > BROADCAST_MAX_PER_ROW:
+            errors.append(
+                f"Line {line_no}: max {BROADCAST_MAX_PER_ROW} buttons per row."
+            )
+            continue
+
+        row = []
+        for segment in segments:
+            segment = segment.strip()
+            if not segment:
+                errors.append(f"Line {line_no}: empty button.")
+                continue
+
+            color = "blue"
+            color_match = re.search(r"\s*::\s*([A-Za-z]+)\s*$", segment)
+            if color_match:
+                color = color_match.group(1).lower()
+                if color not in BROADCAST_STYLES:
+                    errors.append(
+                        f"Line {line_no}: unknown colour '{color}'. "
+                        "Use blue, green, red or default."
+                    )
+                    continue
+                segment = segment[:color_match.start()].rstrip()
+
+            title, url = _split_broadcast_button(segment)
+            if not title or not url:
+                errors.append(
+                    f"Line {line_no}: use 'Button title — https://example.com'."
+                )
+                continue
+            if len(title) > 64:
+                errors.append(
+                    f"Line {line_no}: button text must be 64 characters or fewer."
+                )
+                continue
+
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https", "tg"):
+                errors.append(
+                    f"Line {line_no}: URL must start with http://, https:// or tg://."
+                )
+                continue
+            if parsed.scheme in ("http", "https") and not parsed.netloc:
+                errors.append(f"Line {line_no}: invalid URL.")
+                continue
+
+            total += 1
+            row.append({"text": title, "url": url, "color": color})
+
+        if row:
+            rows.append(row)
+
+    if total > BROADCAST_MAX_BUTTONS:
+        errors.append(f"Maximum {BROADCAST_MAX_BUTTONS} buttons allowed.")
+    if errors:
+        return None, errors
+    return rows, []
+
+
+def broadcast_menu_text(parse_mode):
+    return (
+        "📣 <b>Broadcast composer</b>\n\n"
+        "Choose the audience and text format.\n"
+        f"Format: <b>{broadcast_format_label(parse_mode)}</b>\n\n"
+        "You can cancel at any step."
+    )
+
+
+def broadcast_audience_prompt(session):
+    if session.get("parse_mode") == "markdown":
+        formatting = (
+            "Markdown: <code>*bold*</code>, <code>_italic_</code>, "
+            "<code>__underline__</code>, <code>~~strike~~</code>, "
+            "<code>`code`</code>, <code>```pre```</code>, "
+            "<code>[label](https://example.com)</code>."
+        )
+    else:
+        formatting = (
+            "HTML tags: <code>&lt;b&gt;</code>, <code>&lt;i&gt;</code>, "
+            "<code>&lt;u&gt;</code>, <code>&lt;s&gt;</code>, "
+            "<code>&lt;a href=\"...\"&gt;</code>, <code>&lt;code&gt;</code>, "
+            "<code>&lt;pre&gt;</code>, <code>&lt;blockquote&gt;</code>, "
+            "<code>&lt;tg-spoiler&gt;</code>."
+        )
+    return (
+        "📝 <b>Send the message text</b>\n\n"
+        f"Audience: <b>{broadcast_audience_label(session['audience'])}</b> "
+        f"({session.get('target_count', 0):,})\n"
+        f"Format: <b>{broadcast_format_label(session['parse_mode'])}</b>\n\n"
+        f"{formatting}\n\n"
+        "Send the text as your next message."
+    )
+
+
+def broadcast_buttons_prompt(session):
+    return (
+        "🔘 <b>Send the buttons</b>\n\n"
+        "ControllerBot format:\n"
+        "<code>Title — https://example.com</code>\n"
+        "<code>Title — https://example.com :: green</code>\n"
+        "<code>Title — https://example.com :: blue | "
+        "Second — https://example.com :: red</code>\n\n"
+        "One line = one row. Use <code>|</code> for buttons in the same "
+        f"row (max {BROADCAST_MAX_PER_ROW}).\n"
+        "Colours: <code>blue</code>, <code>green</code>, "
+        "<code>red</code>, <code>default</code>.\n\n"
+        "Send the buttons, or press Skip."
+    )
+
+
+def broadcast_custom_prompt(session):
+    return (
+        "✏️ <b>Send custom user IDs</b>\n\n"
+        "Separate IDs with commas, spaces or new lines.\n"
+        "Example:\n"
+        "<code>123456789, 987654321</code>"
+    )
+
+
+def broadcast_preview_text(session):
+    button_count = sum(len(row) for row in (session.get("buttons") or []))
+    return (
+        "✅ <b>Preview ready</b>\n\n"
+        f"Audience: <b>{broadcast_audience_label(session['audience'])}</b>\n"
+        f"Recipients: <b>{session.get('target_count', 0):,}</b>\n"
+        f"Format: <b>{broadcast_format_label(session['parse_mode'])}</b>\n"
+        f"Buttons: <b>{button_count}</b>\n\n"
+        "Tap Send to start the broadcast."
+    )
+
+
+async def close_broadcast_session(token, client=None, notify=False,
+                                  delete_messages=True):
+    session = broadcast_sessions.pop(token, None)
+    if not session:
+        return
+    broadcast_by_owner.pop(session["owner_id"], None)
+    if delete_messages:
+        for key in ("preview_message", "menu_message"):
+            msg = session.get(key)
+            if msg is None:
+                continue
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+    if notify:
+        sender = client or app
+        try:
+            await sender.send_message(
+                session["chat_id"], "❌ Broadcast cancelled."
+            )
+        except Exception as e:
+            logger.warning(f"Could not send broadcast cancellation notice: {e}")
+
+
+async def get_broadcast_session(owner_id, client=None):
+    token = broadcast_by_owner.get(owner_id)
+    if not token:
+        return None
+    session = broadcast_sessions.get(token)
+    if not session:
+        broadcast_by_owner.pop(owner_id, None)
+        return None
+    if (
+        session.get("stage") != "sending"
+        and time.time() - session.get("last_activity", 0) >= BROADCAST_TTL
+    ):
+        await close_broadcast_session(token, client=client)
+        return None
+    return session
+
+
+async def broadcast_session_sweeper():
+    while True:
+        try:
+            now = time.time()
+            for token, session in list(broadcast_sessions.items()):
+                if session.get("stage") == "sending":
+                    continue
+                if now - session.get("last_activity", now) >= BROADCAST_TTL:
+                    await close_broadcast_session(token)
+        except Exception as e:
+            logger.exception(f"Broadcast session sweeper failed: {e}")
+        await asyncio.sleep(60)
+
+
+async def show_broadcast_audience_menu(client, session):
+    session["stage"] = "audience"
+    session["last_activity"] = time.time()
+    try:
+        await session["menu_message"].edit_text(
+            broadcast_menu_text(session["parse_mode"]),
+            reply_markup=broadcast_audience_keyboard(
+                session["token"], session["parse_mode"]
+            ),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning(f"Could not show broadcast audience menu: {e}")
+
+
+async def prompt_broadcast_text(client, session):
+    session["stage"] = "text"
+    session["last_activity"] = time.time()
+    try:
+        await session["menu_message"].edit_text(
+            broadcast_audience_prompt(session),
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning(f"Could not show broadcast text prompt: {e}")
+
+
+async def prompt_broadcast_buttons(client, session):
+    session["stage"] = "buttons"
+    session["last_activity"] = time.time()
+    try:
+        await session["menu_message"].edit_text(
+            broadcast_buttons_prompt(session),
+            reply_markup=InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton(
+                        "➡️ Skip buttons",
+                        callback_data=f"bc:{session['token']}:skipbtn",
+                        style=ButtonStyle.PRIMARY,
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        "❌ Cancel",
+                        callback_data=f"bc:{session['token']}:cancel",
+                        style=ButtonStyle.DANGER,
+                    )
+                ],
+            ]),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning(f"Could not show broadcast buttons prompt: {e}")
+
+
+async def prompt_broadcast_custom_ids(client, session):
+    session["stage"] = "custom_ids"
+    session["last_activity"] = time.time()
+    try:
+        await session["menu_message"].edit_text(
+            broadcast_custom_prompt(session),
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning(f"Could not show custom IDs prompt: {e}")
+
+
+async def send_broadcast_preview(client, session):
+    old_preview = session.get("preview_message")
+    if old_preview is not None:
+        try:
+            await old_preview.delete()
+        except Exception:
+            pass
+    session["preview_message"] = None
+    try:
+        preview = await client.send_message(
+            session["chat_id"],
+            session["text"],
+            parse_mode=broadcast_parse_mode(session),
+            reply_markup=broadcast_buttons_from_rows(
+                session.get("buttons") or []
+            ),
+            disable_web_page_preview=True,
+        )
+        session["preview_message"] = preview
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+
+async def show_broadcast_preview_controls(client, session):
+    if not session.get("target_ids"):
+        await show_broadcast_audience_menu(client, session)
+        return
+    session["stage"] = "preview"
+    session["last_activity"] = time.time()
+    try:
+        await session["menu_message"].edit_text(
+            broadcast_preview_text(session),
+            reply_markup=broadcast_preview_keyboard(
+                session["token"], session.get("target_count", 0)
+            ),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning(f"Could not show broadcast preview controls: {e}")
+
+
+async def handle_broadcast_text(client, session, text):
+    if not text or not text.strip():
+        await session["menu_message"].edit_text(
+            "⚠️ The message text cannot be empty.\n\n" + broadcast_audience_prompt(session),
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    if len(text) > BROADCAST_TEXT_LIMIT:
+        await session["menu_message"].edit_text(
+            f"⚠️ Telegram allows at most {BROADCAST_TEXT_LIMIT} characters "
+            f"per message. Your text has {len(text):,}.\n\n"
+            + broadcast_audience_prompt(session),
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    session["text"] = text
+    session["last_activity"] = time.time()
+    ok, error = await send_broadcast_preview(client, session)
+    if not ok:
+        await session["menu_message"].edit_text(
+            "⚠️ Telegram rejected the preview.\n\n"
+            f"<code>{escape(str(error)[:900])}</code>\n\n"
+            "Fix the formatting and send the text again.",
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if session.get("after_text") == "preview":
+        await show_broadcast_preview_controls(client, session)
+    else:
+        await prompt_broadcast_buttons(client, session)
+
+
+async def handle_broadcast_buttons(client, session, text):
+    stripped = (text or "").strip()
+    if stripped.lower() in ("/skip", "skip"):
+        rows = []
+    else:
+        rows, errors = parse_broadcast_buttons(text)
+        if errors:
+            error_text = "\n".join(f"• {escape(str(err))}" for err in errors[:8])
+            await session["menu_message"].edit_text(
+                "⚠️ <b>Button format errors</b>\n\n"
+                f"{error_text}\n\n" + broadcast_buttons_prompt(session),
+                reply_markup=InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton(
+                            "➡️ Skip buttons",
+                            callback_data=f"bc:{session['token']}:skipbtn",
+                            style=ButtonStyle.PRIMARY,
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "❌ Cancel",
+                            callback_data=f"bc:{session['token']}:cancel",
+                            style=ButtonStyle.DANGER,
+                        )
+                    ],
+                ]),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+    session["buttons"] = rows
+    session["last_activity"] = time.time()
+    ok, error = await send_broadcast_preview(client, session)
+    if not ok:
+        await session["menu_message"].edit_text(
+            "⚠️ Telegram rejected the preview.\n\n"
+            f"<code>{escape(str(error)[:900])}</code>\n\n"
+            "Fix the buttons and send them again.",
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    await show_broadcast_preview_controls(client, session)
+
+
+async def handle_broadcast_custom_ids(client, session, text):
+    ids = []
+    invalid = []
+    for part in re.split(r"[\s,]+", (text or "").strip()):
+        if not part:
+            continue
+        try:
+            uid = int(part)
+        except ValueError:
+            invalid.append(part)
+            continue
+        if uid <= 0:
+            invalid.append(part)
+        else:
+            ids.append(uid)
+
+    ids = sorted(set(ids))
+    if invalid:
+        await session["menu_message"].edit_text(
+            "⚠️ Invalid user IDs: "
+            f"<code>{escape(', '.join(invalid[:10]))}</code>\n\n"
+            + broadcast_custom_prompt(session),
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    if not ids:
+        await session["menu_message"].edit_text(
+            "⚠️ No valid user IDs found.\n\n" + broadcast_custom_prompt(session),
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    session["audience"] = "custom"
+    session["custom_ids"] = ids
+    session["target_ids"] = ids
+    session["target_count"] = len(ids)
+    await prompt_broadcast_text(client, session)
+
+
+def create_broadcast_record(session):
+    if broadcasts_col is None:
+        return
+    try:
+        broadcasts_col.insert_one({
+            "_id": session["token"],
+            "owner_id": session["owner_id"],
+            "text": session.get("text"),
+            "parse_mode": session.get("parse_mode"),
+            "buttons": session.get("buttons") or [],
+            "audience": session.get("audience"),
+            "total": session.get("target_count", 0),
+            "sent": 0,
+            "blocked": 0,
+            "failed": 0,
+            "status": "sending",
+            "created_at": utcnow(),
+        })
+    except Exception as e:
+        logger.warning(f"Could not create broadcast record: {e}")
+
+
+def finish_broadcast_record(token, status, job):
+    if broadcasts_col is None:
+        return
+    try:
+        broadcasts_col.update_one(
+            {"_id": token},
+            {"$set": {
+                "status": status,
+                "sent": job.get("sent", 0),
+                "blocked": job.get("blocked", 0),
+                "failed": job.get("failed", 0),
+                "processed": job.get("processed", 0),
+                "finished_at": utcnow(),
+            }},
+        )
+    except Exception as e:
+        logger.warning(f"Could not update broadcast record: {e}")
+
+
+async def update_broadcast_progress(client, session, job):
+    total = session.get("target_count", 0)
+    processed = job.get("processed", 0)
+    text = (
+        "📤 <b>Broadcasting…</b>\n\n"
+        f"Sent: <b>{job.get('sent', 0):,}</b> / {total:,}\n"
+        f"Blocked: {job.get('blocked', 0):,}\n"
+        f"Failed: {job.get('failed', 0):,}\n"
+        f"Remaining: {max(0, total - processed):,}"
+    )
+    try:
+        await session["menu_message"].edit_text(
+            text,
+            reply_markup=broadcast_cancel_keyboard(session["token"]),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:
+        pass
+
+
+async def broadcast_worker(client, token):
+    session = broadcast_sessions.get(token)
+    if not session:
+        return
+    job = session.get("job") or {}
+    targets = list(session.get("target_ids") or [])
+    total = len(targets)
+    parse_mode = broadcast_parse_mode(session)
+    keyboard = broadcast_buttons_from_rows(session.get("buttons") or [])
+    text = session.get("text") or ""
+    started = time.time()
+    last_update = 0.0
+
+    for index, uid in enumerate(targets, 1):
+        if job.get("cancelled"):
+            break
+        try:
+            await telegram_call_with_flood_retry(
+                lambda uid=uid: client.send_message(
+                    uid,
+                    text,
+                    parse_mode=parse_mode,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                ),
+                f"broadcasting to {uid}",
+            )
+            job["sent"] = job.get("sent", 0) + 1
+        except (UserIsBlocked, InputUserDeactivated, PeerIdInvalid):
+            job["blocked"] = job.get("blocked", 0) + 1
+            await asyncio.to_thread(mark_user_blocked, uid)
+        except Exception as e:
+            job["failed"] = job.get("failed", 0) + 1
+            if job["failed"] <= 5:
+                logger.warning(f"Broadcast send to {uid} failed: {e}")
+        job["processed"] = index
+
+        now = time.time()
+        if index % 20 == 0 or now - last_update >= 3:
+            last_update = now
+            await update_broadcast_progress(client, session, job)
+        await asyncio.sleep(BROADCAST_DELAY)
+
+    cancelled = bool(job.get("cancelled"))
+    status = "cancelled" if cancelled else "completed"
+    elapsed = max(0, int(time.time() - started))
+    minutes, seconds = divmod(elapsed, 60)
+    title = "⏹ <b>Broadcast cancelled</b>" if cancelled else "✅ <b>Broadcast finished</b>"
+    summary = (
+        f"{title}\n\n"
+        f"Sent: <b>{job.get('sent', 0):,}</b>\n"
+        f"Blocked: {job.get('blocked', 0):,}\n"
+        f"Failed: {job.get('failed', 0):,}\n"
+        f"Processed: {job.get('processed', 0):,} / {total:,}\n"
+        f"Time: {minutes}m {seconds}s"
+    )
+    try:
+        await session["menu_message"].edit_text(
+            summary, parse_mode=ParseMode.HTML
+        )
+    except Exception as e:
+        logger.warning(f"Could not send broadcast summary: {e}")
+
+    await asyncio.to_thread(finish_broadcast_record, token, status, job)
+    broadcast_sessions.pop(token, None)
+    broadcast_by_owner.pop(session["owner_id"], None)
+
+
+async def start_broadcast_job(client, session):
+    session["target_count"] = len(session.get("target_ids") or [])
+    session["stage"] = "sending"
+    session["job"] = {
+        "cancelled": False,
+        "sent": 0,
+        "blocked": 0,
+        "failed": 0,
+        "processed": 0,
+    }
+    session["last_activity"] = time.time()
+    preview = session.get("preview_message")
+    if preview is not None:
+        try:
+            await preview.delete()
+        except Exception:
+            pass
+        session["preview_message"] = None
+    await asyncio.to_thread(create_broadcast_record, session)
+    await update_broadcast_progress(client, session, session["job"])
+    asyncio.create_task(broadcast_worker(client, session["token"]))
+
+
+@app.on_message(filters.command("broadcast"))
+async def broadcast_command(client: Client, message: Message):
+    if not _require_owner(message):
+        await message.reply_text("Owner only.")
+        return
+    if users_col is None:
+        await message.reply_text(
+            "MongoDB is not configured, so broadcasting is unavailable."
+        )
+        return
+    existing = await get_broadcast_session(OWNER_ID, client=client)
+    if existing:
+        if existing.get("stage") == "sending":
+            await message.reply_text(
+                "A broadcast is already running. Cancel it first."
+            )
+        else:
+            await message.reply_text(
+                "You already have a broadcast draft open. Use /cancel to discard it."
+            )
+        return
+
+    await asyncio.to_thread(backfill_user_registry)
+    token = secrets.token_hex(4)
+    menu = await message.reply_text(
+        broadcast_menu_text("html"),
+        reply_markup=broadcast_audience_keyboard(token, "html"),
+        parse_mode=ParseMode.HTML,
+    )
+    session = {
+        "token": token,
+        "owner_id": OWNER_ID,
+        "chat_id": message.chat.id,
+        "stage": "audience",
+        "parse_mode": "html",
+        "audience": None,
+        "custom_ids": [],
+        "target_ids": [],
+        "target_count": 0,
+        "text": None,
+        "buttons": None,
+        "after_text": "buttons",
+        "menu_message": menu,
+        "preview_message": None,
+        "job": None,
+        "created_at": time.time(),
+        "last_activity": time.time(),
+    }
+    broadcast_sessions[token] = session
+    broadcast_by_owner[OWNER_ID] = token
+
+
+@app.on_message(private_message_filter & filters.text, group=-3)
+async def broadcast_input(client: Client, message: Message):
+    if not message.from_user or message.from_user.id != OWNER_ID:
+        return
+    session = await get_broadcast_session(OWNER_ID, client=client)
+    if not session:
+        return
+    text = message.text or ""
+
+    if text.startswith("/"):
+        command = text.split()[0].split("@")[0].lower()
+        if command == "/cancel":
+            if session.get("stage") == "sending":
+                job = session.get("job")
+                if job:
+                    job["cancelled"] = True
+                await message.reply_text("Stopping the broadcast…")
+            else:
+                await close_broadcast_session(
+                    session["token"], client=client, notify=True
+                )
+            raise StopPropagation
+        if command == "/skip" and session.get("stage") == "buttons":
+            await handle_broadcast_buttons(client, session, "")
+            raise StopPropagation
+        if command == "/broadcast":
+            await message.reply_text(
+                "Finish or cancel the current broadcast first."
+            )
+            raise StopPropagation
+        return
+
+    session["last_activity"] = time.time()
+    if session.get("stage") == "text":
+        await handle_broadcast_text(client, session, text)
+    elif session.get("stage") == "buttons":
+        await handle_broadcast_buttons(client, session, text)
+    elif session.get("stage") == "custom_ids":
+        await handle_broadcast_custom_ids(client, session, text)
+    elif session.get("stage") == "sending":
+        await message.reply_text(
+            "This broadcast is still running. Use the Cancel button to stop it."
+        )
+    elif session.get("stage") == "preview":
+        await message.reply_text(
+            "Use the buttons above to send, edit or cancel this broadcast."
+        )
+    else:
+        await message.reply_text(
+            "Choose an audience using the buttons above."
+        )
+    raise StopPropagation
+
+
+@app.on_callback_query(filters.regex(r"^bc:"))
+async def broadcast_callback(client: Client, callback_query):
+    if (
+        not callback_query.from_user
+        or callback_query.from_user.id != OWNER_ID
+    ):
+        await callback_query.answer("Owner only.", show_alert=True)
+        return
+
+    parts = (callback_query.data or "").split(":")
+    if len(parts) < 3:
+        await callback_query.answer("Invalid broadcast action.", show_alert=True)
+        return
+    token, action = parts[1], parts[2]
+    session = broadcast_sessions.get(token)
+    if not session:
+        await callback_query.answer(
+            "This broadcast draft has expired.", show_alert=True
+        )
+        return
+    if session.get("owner_id") != callback_query.from_user.id:
+        await callback_query.answer("Owner only.", show_alert=True)
+        return
+    if (
+        session.get("stage") != "sending"
+        and time.time() - session.get("last_activity", 0) >= BROADCAST_TTL
+    ):
+        await close_broadcast_session(token, client=client)
+        await callback_query.answer(
+            "This broadcast draft has expired.", show_alert=True
+        )
+        return
+    session["last_activity"] = time.time()
+
+    if action == "cancel":
+        if session.get("stage") == "sending":
+            job = session.get("job")
+            if job:
+                job["cancelled"] = True
+            try:
+                await callback_query.message.edit_text(
+                    "⏹ Cancelling broadcast…", parse_mode=None
+                )
+            except Exception:
+                pass
+            await callback_query.answer("Stopping…")
+        else:
+            await close_broadcast_session(
+                token, client=client, notify=True
+            )
+            await callback_query.answer("Broadcast cancelled.")
+        return
+
+    if action == "fmt" and len(parts) >= 4:
+        mode = parts[3]
+        if mode not in ("html", "markdown"):
+            await callback_query.answer("Invalid format.", show_alert=True)
+            return
+        session["parse_mode"] = mode
+        await show_broadcast_audience_menu(client, session)
+        await callback_query.answer(
+            f"Format: {broadcast_format_label(mode)}"
+        )
+        return
+
+    if action == "aud" and len(parts) >= 4:
+        audience = parts[3]
+        if audience not in ("all", "premium", "free", "custom"):
+            await callback_query.answer("Invalid audience.", show_alert=True)
+            return
+        if audience == "custom":
+            session["audience"] = "custom"
+            await prompt_broadcast_custom_ids(client, session)
+            await callback_query.answer()
+            return
+        ids = await asyncio.to_thread(
+            collect_broadcast_audience, audience
+        )
+        if not ids:
+            await callback_query.answer(
+                "No users found for this audience.", show_alert=True
+            )
+            return
+        session["audience"] = audience
+        session["target_ids"] = ids
+        session["target_count"] = len(ids)
+        await prompt_broadcast_text(client, session)
+        await callback_query.answer()
+        return
+
+    if action == "audmenu":
+        await show_broadcast_audience_menu(client, session)
+        await callback_query.answer()
+        return
+
+    if action == "edittext":
+        session["after_text"] = "preview"
+        await prompt_broadcast_text(client, session)
+        await callback_query.answer()
+        return
+
+    if action == "editbtn":
+        await prompt_broadcast_buttons(client, session)
+        await callback_query.answer()
+        return
+
+    if action == "skipbtn":
+        if session.get("stage") != "buttons":
+            await callback_query.answer("Nothing to skip.", show_alert=True)
+            return
+        await handle_broadcast_buttons(client, session, "")
+        await callback_query.answer("Buttons skipped.")
+        return
+
+    if action == "send":
+        if session.get("stage") != "preview":
+            await callback_query.answer(
+                "The preview is not ready yet.", show_alert=True
+            )
+            return
+        if session.get("audience") != "custom":
+            ids = await asyncio.to_thread(
+                collect_broadcast_audience, session.get("audience")
+            )
+            if not ids:
+                await callback_query.answer(
+                    "No users found for this audience.", show_alert=True
+                )
+                return
+            session["target_ids"] = ids
+        session["target_count"] = len(session.get("target_ids") or [])
+        if not session["target_count"]:
+            await callback_query.answer(
+                "No recipients selected.", show_alert=True
+            )
+            return
+        await start_broadcast_job(client, session)
+        await callback_query.answer("Broadcast started.")
+        return
+
+    await callback_query.answer("Unknown broadcast action.", show_alert=True)
 
 
 async def handle_add_subscription(client, message, args):
@@ -5486,6 +6617,7 @@ def setup_command_menu():
         {"command": "remove", "description": f"{OWNER_MENU_LABEL} — Remove a user's premium access"},
         {"command": "list", "description": f"{OWNER_MENU_LABEL} — List premium users"},
         {"command": "access", "description": f"{OWNER_MENU_LABEL} — Toggle bot access (maintenance mode)"},
+        {"command": "broadcast", "description": f"{OWNER_MENU_LABEL} — Send a message to users"},
     ]
     _telegram_api("setMyCommands", {"commands": private_commands})
     _telegram_api(
@@ -5513,6 +6645,7 @@ async def run_bot():
     asyncio.create_task(premium_expiry_monitor())
     asyncio.create_task(delivery_sweeper())
     asyncio.create_task(folder_session_sweeper())
+    asyncio.create_task(broadcast_session_sweeper())
     await idle()
     await app.stop()
 

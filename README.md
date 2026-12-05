@@ -141,6 +141,36 @@ links or replies to normal messages in groups.
   including premium and dump users — receives a maintenance notice with a
   link to the discussion group. The setting is stored in MongoDB and
   survives restarts.
+- `/broadcast` starts an owner-only broadcast composer. Pick an audience
+  (`All users`, `Premium`, `Free`, or custom user IDs), choose HTML or
+  Markdown, send the message text, and then send the inline buttons (or
+  press **Skip buttons**). A preview is shown before anything is sent, with
+  controls to edit the text, edit the buttons, change the audience, send, or
+  cancel. Sending runs in the background with live progress and a final
+  sent/blocked/failed summary. Each run is stored in the `broadcasts`
+  collection for auditing, and users who blocked the bot are skipped on
+  later runs.
+
+  Button syntax follows ControllerBot: one line per row, and `|` separates
+  buttons in the same row (maximum 3). The button title and URL are separated
+  by `—` (or `-`), and an optional colour suffix chooses the Telegram button
+  colour:
+
+  ```text
+  🚀 Start Bot — https://t.me/jetterabot :: green
+  ⭐ Premium — https://t.me/jetterabot?start=plans :: blue | 📢 Channel — https://t.me/jetmirror :: red
+  ❌ Website — https://example.com :: default
+  ```
+
+  Accepted colours are `blue`/`primary`, `green`/`success`, `red`/`danger`,
+  and `default`/`none`. Telegram supports only these button styles; arbitrary
+  hex colours are not possible. Omitted colours default to blue. Up to 100
+  buttons are allowed and button text must be 64 characters or fewer.
+
+  The bot tracks every private user it sees so future broadcasts can reach
+  them. On the first broadcast it also backfills users from existing premium
+  and download history. The owner is excluded from the `All users` audience
+  by default; use custom IDs to include the owner in a test.
 
 When a monthly subscription ends, benefits stop immediately, the record is
 kept, and the log chat receives one notification with a copy-paste
