@@ -153,7 +153,10 @@ links or replies to normal messages in groups.
   change the audience, send, or cancel. Sending runs in the background with
   live progress and a final sent/blocked/failed summary. Each run is stored in
   the `broadcasts` collection for auditing, and users who blocked the bot are
-  skipped on later runs.
+  skipped on later runs. The link-log chat also receives a broadcast audit
+  message with **Sent**, **Blocked**, **Failed**, and **Back** buttons. Tap a
+  button to list every user in that category with their username (or name) and
+  numeric ID; failed entries include the Telegram error reason.
 
   Photo and video broadcasts reuse the file the owner sends, so the media is
   uploaded once and then delivered to every recipient. Captions are limited to

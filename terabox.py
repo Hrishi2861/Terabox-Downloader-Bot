@@ -9,7 +9,8 @@ from pyrogram import Client, filters, idle, StopPropagation, StopTransmission
 from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode, ButtonStyle
 from pyrogram.errors import (
-    FloodWait, InputUserDeactivated, PeerIdInvalid, UserIsBlocked,
+    FloodWait, InputUserDeactivated, MessageNotModified, PeerIdInvalid,
+    UserIsBlocked,
 )
 from pymongo import MongoClient, UpdateOne
 from pymongo.errors import DuplicateKeyError
@@ -2945,6 +2946,9 @@ BROADCAST_STYLES = {
 
 broadcast_sessions = {}
 broadcast_by_owner = {}
+broadcast_log_cache = {}
+broadcast_log_anchor = {}
+broadcast_log_extras = {}
 
 BROADCAST_CAPTION_LIMIT = 1024
 
@@ -3790,11 +3794,360 @@ def finish_broadcast_record(token, status, job):
                 "blocked": job.get("blocked", 0),
                 "failed": job.get("failed", 0),
                 "processed": job.get("processed", 0),
+                "sent_ids": job.get("sent_ids") or [],
+                "blocked_ids": job.get("blocked_ids") or [],
+                "failed_ids": job.get("failed_ids") or [],
+                "failed_errors": job.get("failed_errors") or {},
+                "user_info": job.get("user_info") or {},
+                "text_preview": job.get("text_preview") or "",
+                "elapsed_seconds": job.get("elapsed_seconds", 0),
                 "finished_at": utcnow(),
             }},
         )
     except Exception as e:
         logger.warning(f"Could not update broadcast record: {e}")
+
+
+def broadcast_elapsed_text(seconds):
+    minutes, seconds = divmod(max(0, int(seconds or 0)), 60)
+    return f"{minutes}m {seconds}s"
+
+
+def broadcast_log_text_preview(text, limit=160):
+    plain = re.sub(r"<[^>]+>", "", str(text or ""))
+    plain = re.sub(r"\s+", " ", plain).strip()
+    if len(plain) > limit:
+        plain = plain[:limit - 1] + "…"
+    return plain
+
+
+async def resolve_broadcast_user_info(client, ids):
+    """Resolve usernames/names for the broadcast audit lists."""
+    unique = sorted({
+        uid for uid in ids
+        if isinstance(uid, int) or (isinstance(uid, str) and uid.isdigit())
+    })
+    unique = [int(uid) for uid in unique]
+    info = {}
+    if users_col is not None and unique:
+        try:
+            docs = users_col.find(
+                {"user_id": {"$in": unique}},
+                {"user_id": 1, "username": 1, "first_name": 1},
+            )
+            for doc in docs:
+                uid = doc.get("user_id")
+                if isinstance(uid, int):
+                    info[str(uid)] = {
+                        "username": doc.get("username"),
+                        "first_name": doc.get("first_name"),
+                    }
+        except Exception as e:
+            logger.warning(f"Could not load broadcast user info: {e}")
+
+    missing = [
+        uid for uid in unique
+        if not (info.get(str(uid)) or {}).get("username")
+    ]
+    for start in range(0, len(missing), 200):
+        chunk = missing[start:start + 200]
+        try:
+            users = await telegram_call_with_flood_retry(
+                lambda chunk=chunk: client.get_users(chunk),
+                f"resolving {len(chunk)} broadcast users",
+            )
+        except Exception as e:
+            logger.warning(
+                f"Could not resolve {len(chunk)} broadcast users: {e}"
+            )
+            continue
+        if not isinstance(users, list):
+            users = [users]
+        for user in users:
+            uid = getattr(user, "id", None)
+            if not uid:
+                continue
+            info[str(uid)] = {
+                "username": getattr(user, "username", None),
+                "first_name": getattr(user, "first_name", None),
+            }
+    return info
+
+
+def broadcast_log_user_line(uid, info, error=None):
+    info = info or {}
+    username = info.get("username")
+    first_name = (info.get("first_name") or "").strip()
+    if username:
+        label = f"@{escape(str(username))}"
+    elif first_name:
+        label = escape(first_name)
+    else:
+        label = "User"
+    line = (
+        f'• <a href="tg://user?id={int(uid)}">{label}</a> '
+        f"— <code>{int(uid)}</code>"
+    )
+    if error:
+        short = re.sub(r"\s+", " ", str(error)).strip()[:80]
+        if short:
+            line += f" — <i>{escape(short)}</i>"
+    return line
+
+
+def broadcast_log_summary_text(data):
+    cancelled = data.get("status") == "cancelled"
+    title = (
+        "⏹ <b>Broadcast cancelled</b>"
+        if cancelled else
+        "✅ <b>Broadcast finished</b>"
+    )
+    preview = data.get("text") or ""
+    if not preview:
+        preview = "(media only)" if data.get("media_type") else "(no text)"
+    media = data.get("media_type")
+    media_line = (
+        f"\n🖼 <b>Media:</b> {broadcast_media_label(media)}"
+        if media else ""
+    )
+    return (
+        f"{title}\n\n"
+        f"📝 <b>Message:</b> <i>{escape(preview)}</i>\n"
+        f"👥 <b>Audience:</b> "
+        f"{broadcast_audience_label(data.get('audience'))} "
+        f"({data.get('total', 0):,}){media_line}\n\n"
+        f"✅ <b>Sent:</b> {len(data.get('sent_ids') or []):,}\n"
+        f"🚫 <b>Blocked:</b> {len(data.get('blocked_ids') or []):,}\n"
+        f"❌ <b>Failed:</b> {len(data.get('failed_ids') or []):,}\n"
+        f"⏱ <b>Time:</b> {broadcast_elapsed_text(data.get('elapsed'))}\n\n"
+        "Tap a button to see the users."
+    )
+
+
+def broadcast_log_category_text(data, category):
+    titles = {
+        "sent": "✅ Successfully sent",
+        "blocked": "🚫 Blocked",
+        "failed": "❌ Failed",
+    }
+    ids = data.get(f"{category}_ids") or []
+    lines = [
+        f"📣 <b>Broadcast — {titles[category]}</b>",
+        f"Users: <b>{len(ids):,}</b>",
+        "",
+    ]
+    if not ids:
+        lines.append("No users in this category.")
+        return "\n".join(lines)
+    info = data.get("user_info") or {}
+    errors = data.get("failed_errors") or {}
+    for uid in ids:
+        error = errors.get(str(uid)) if category == "failed" else None
+        lines.append(broadcast_log_user_line(uid, info.get(str(uid)), error))
+    return "\n".join(lines)
+
+
+def broadcast_log_buttons(token, data):
+    sent = len(data.get("sent_ids") or [])
+    blocked = len(data.get("blocked_ids") or [])
+    failed = len(data.get("failed_ids") or [])
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                f"✅ Sent ({sent:,})",
+                callback_data=f"bclog:{token}:sent",
+                style=ButtonStyle.SUCCESS,
+            ),
+            InlineKeyboardButton(
+                f"🚫 Blocked ({blocked:,})",
+                callback_data=f"bclog:{token}:blocked",
+                style=ButtonStyle.DANGER,
+            ),
+            InlineKeyboardButton(
+                f"❌ Failed ({failed:,})",
+                callback_data=f"bclog:{token}:failed",
+                style=ButtonStyle.DANGER,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "⬅️ Back",
+                callback_data=f"bclog:{token}:summary",
+                style=ButtonStyle.PRIMARY,
+            ),
+        ],
+    ])
+
+
+def split_broadcast_log_text(text, limit=3800):
+    chunks = []
+    current = []
+    length = 0
+    for line in (text or "").splitlines():
+        if length + len(line) + 1 > limit and current:
+            chunks.append("\n".join(current))
+            current = []
+            length = 0
+        current.append(line)
+        length += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks or [""]
+
+
+def build_broadcast_log_data(token, session, job, status, elapsed):
+    return {
+        "token": token,
+        "status": status,
+        "audience": session.get("audience"),
+        "total": session.get("target_count", 0),
+        "sent_ids": list(job.get("sent_ids") or []),
+        "blocked_ids": list(job.get("blocked_ids") or []),
+        "failed_ids": list(job.get("failed_ids") or []),
+        "failed_errors": dict(job.get("failed_errors") or {}),
+        "user_info": dict(job.get("user_info") or {}),
+        "text": job.get("text_preview") or "",
+        "media_type": session.get("media_type"),
+        "elapsed": elapsed,
+    }
+
+
+def cache_broadcast_log(token, data):
+    broadcast_log_cache[token] = data
+    while len(broadcast_log_cache) > 100:
+        broadcast_log_cache.pop(next(iter(broadcast_log_cache)))
+
+
+async def load_broadcast_log(token):
+    if broadcasts_col is None:
+        return None
+    try:
+        doc = await asyncio.to_thread(
+            broadcasts_col.find_one, {"_id": token}
+        )
+    except Exception as e:
+        logger.warning(f"Could not load broadcast log {token}: {e}")
+        return None
+    if not doc:
+        return None
+    return {
+        "token": token,
+        "status": doc.get("status"),
+        "audience": doc.get("audience"),
+        "total": doc.get("total", 0),
+        "sent_ids": doc.get("sent_ids") or [],
+        "blocked_ids": doc.get("blocked_ids") or [],
+        "failed_ids": doc.get("failed_ids") or [],
+        "failed_errors": doc.get("failed_errors") or {},
+        "user_info": doc.get("user_info") or {},
+        "text": doc.get("text_preview") or "",
+        "media_type": doc.get("media_type"),
+        "elapsed": doc.get("elapsed_seconds", 0),
+    }
+
+
+async def clear_broadcast_log_extras(client, token):
+    ids = broadcast_log_extras.pop(token, [])
+    if not ids:
+        return
+    try:
+        await client.delete_messages(LINK_LOG_ID, ids)
+    except Exception as e:
+        logger.warning(f"Could not delete broadcast log extras: {e}")
+
+
+async def send_broadcast_log_summary(client, token, data):
+    if LINK_LOG_ID is None:
+        return
+    text = broadcast_log_summary_text(data)
+    keyboard = broadcast_log_buttons(token, data)
+    try:
+        message = await telegram_call_with_flood_retry(
+            lambda: client.send_message(
+                LINK_LOG_ID,
+                text,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=keyboard,
+            ),
+            "sending the broadcast summary log",
+        )
+        message_id = getattr(message, "id", None)
+        if message_id:
+            broadcast_log_anchor[token] = message_id
+    except Exception as e:
+        logger.warning(f"Could not send broadcast summary log: {e}")
+
+
+async def render_broadcast_log_view(client, callback_query, token, data, view):
+    if view == "summary":
+        text = broadcast_log_summary_text(data)
+    else:
+        text = broadcast_log_category_text(data, view)
+    keyboard = broadcast_log_buttons(token, data)
+    chunks = split_broadcast_log_text(text)
+
+    await clear_broadcast_log_extras(client, token)
+
+    anchor = broadcast_log_anchor.get(token)
+    target_id = anchor or getattr(
+        getattr(callback_query, "message", None), "id", None
+    )
+    edited = False
+    if target_id:
+        try:
+            await telegram_call_with_flood_retry(
+                lambda: client.edit_message_text(
+                    LINK_LOG_ID,
+                    target_id,
+                    chunks[0],
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                    reply_markup=keyboard,
+                ),
+                "editing the broadcast summary log",
+            )
+            edited = True
+        except MessageNotModified:
+            edited = True
+        except Exception as e:
+            logger.warning(f"Could not edit broadcast summary log: {e}")
+
+    if not edited:
+        message = await telegram_call_with_flood_retry(
+            lambda: client.send_message(
+                LINK_LOG_ID,
+                chunks[0],
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=keyboard,
+            ),
+            "sending the broadcast summary log",
+        )
+        target_id = getattr(message, "id", None)
+    if target_id:
+        broadcast_log_anchor[token] = target_id
+
+    extras = []
+    for chunk in chunks[1:]:
+        try:
+            message = await telegram_call_with_flood_retry(
+                lambda chunk=chunk: client.send_message(
+                    LINK_LOG_ID,
+                    chunk,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                    reply_markup=keyboard,
+                ),
+                "sending broadcast log details",
+            )
+            message_id = getattr(message, "id", None)
+            if message_id:
+                extras.append(message_id)
+        except Exception as e:
+            logger.warning(f"Could not send broadcast log details: {e}")
+    if extras:
+        broadcast_log_extras[token] = extras
 
 
 async def update_broadcast_progress(client, session, job):
@@ -3862,11 +4215,15 @@ async def broadcast_worker(client, token):
                 paced=bool(media_type),
             )
             job["sent"] = job.get("sent", 0) + 1
+            job.setdefault("sent_ids", []).append(uid)
         except (UserIsBlocked, InputUserDeactivated, PeerIdInvalid):
             job["blocked"] = job.get("blocked", 0) + 1
+            job.setdefault("blocked_ids", []).append(uid)
             await asyncio.to_thread(mark_user_blocked, uid)
         except Exception as e:
             job["failed"] = job.get("failed", 0) + 1
+            job.setdefault("failed_ids", []).append(uid)
+            job.setdefault("failed_errors", {})[str(uid)] = str(e)[:120]
             if job["failed"] <= 5:
                 logger.warning(f"Broadcast send to {uid} failed: {e}")
         job["processed"] = index
@@ -3894,7 +4251,22 @@ async def broadcast_worker(client, token):
         client, session, summary, parse_mode=ParseMode.HTML
     )
 
+    all_ids = list(dict.fromkeys(
+        (job.get("sent_ids") or [])
+        + (job.get("blocked_ids") or [])
+        + (job.get("failed_ids") or [])
+    ))
+    job["user_info"] = await resolve_broadcast_user_info(client, all_ids)
+    job["text_preview"] = broadcast_log_text_preview(session.get("text"))
+    job["elapsed_seconds"] = elapsed
+
+    log_data = build_broadcast_log_data(
+        token, session, job, status, elapsed
+    )
+    cache_broadcast_log(token, log_data)
     await asyncio.to_thread(finish_broadcast_record, token, status, job)
+    await send_broadcast_log_summary(client, token, log_data)
+
     broadcast_sessions.pop(token, None)
     broadcast_by_owner.pop(session["owner_id"], None)
 
@@ -3908,6 +4280,10 @@ async def start_broadcast_job(client, session):
         "blocked": 0,
         "failed": 0,
         "processed": 0,
+        "sent_ids": [],
+        "blocked_ids": [],
+        "failed_ids": [],
+        "failed_errors": {},
     }
     session["last_activity"] = time.time()
     preview = session.get("preview_message")
@@ -4226,6 +4602,39 @@ async def broadcast_callback(client: Client, callback_query):
         return
 
     await callback_query.answer("Unknown broadcast action.", show_alert=True)
+
+
+@app.on_callback_query(filters.regex(r"^bclog:"))
+async def broadcast_log_callback(client: Client, callback_query):
+    if (
+        not callback_query.from_user
+        or callback_query.from_user.id != OWNER_ID
+    ):
+        await callback_query.answer("Owner only.", show_alert=True)
+        return
+
+    parts = (callback_query.data or "").split(":")
+    if len(parts) < 3:
+        await callback_query.answer("Invalid summary action.", show_alert=True)
+        return
+    token, view = parts[1], parts[2]
+    if view not in ("summary", "sent", "blocked", "failed"):
+        await callback_query.answer("Unknown view.", show_alert=True)
+        return
+
+    data = broadcast_log_cache.get(token)
+    if data is None:
+        data = await load_broadcast_log(token)
+    if not data:
+        await callback_query.answer(
+            "This broadcast summary has expired.", show_alert=True
+        )
+        return
+
+    await callback_query.answer()
+    await render_broadcast_log_view(
+        client, callback_query, token, data, view
+    )
 
 
 async def handle_add_subscription(client, message, args):
