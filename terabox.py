@@ -3106,7 +3106,7 @@ def parse_broadcast_buttons(text):
                 errors.append(f"Line {line_no}: empty button.")
                 continue
 
-            color = "blue"
+            color = "default"
             color_match = re.search(r"\s*::\s*([A-Za-z]+)\s*$", segment)
             if color_match:
                 color = color_match.group(1).lower()
@@ -3199,7 +3199,8 @@ def broadcast_buttons_prompt(session):
         "One line = one row. Use <code>|</code> for buttons in the same "
         f"row (max {BROADCAST_MAX_PER_ROW}).\n"
         "Colours: <code>blue</code>, <code>green</code>, "
-        "<code>red</code>, <code>default</code>.\n\n"
+        "<code>red</code>, <code>default</code>.\n"
+        "No colour tag means the default (uncoloured) button.\n\n"
         "Send the buttons, or press Skip."
     )
 
@@ -5151,44 +5152,106 @@ def build_video_kwargs(caption, duration, width, height, thumb, progress_func):
 
 
 async def split_video_with_ffmpeg(input_path, output_prefix, split_size,
-                                  status_message, update_status):
-    try:
-        original_ext = os.path.splitext(input_path)[1].lower() or ".mp4"
-        proc = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", input_path,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+                                  status_message, update_status,
+                                  max_attempts=6):
+    """Split a video into stream-copied parts that are each small enough.
+
+    Splitting by equal duration is not enough: a variable-bitrate video can
+    put much more data in the second half, so a two-part split of a 3.8 GB
+    file can still produce a part above Telegram's 2000 MiB upload limit.
+    Validate the real output sizes and retry with one more part until every
+    part fits.
+    """
+    original_ext = os.path.splitext(input_path)[1].lower() or ".mp4"
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", input_path,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"ffprobe failed: {stderr.decode(errors='replace')[-500:]}"
         )
-        stdout, _ = await proc.communicate()
+    try:
         total_duration = float(stdout.decode().strip())
+    except ValueError as e:
+        raise RuntimeError("Could not read the video duration") from e
+    if total_duration <= 0:
+        raise RuntimeError("Video duration is zero")
 
-        file_size = os.path.getsize(input_path)
-        parts = math.ceil(file_size / split_size)
-        if parts == 1:
-            return [input_path]
+    file_size = os.path.getsize(input_path)
+    if file_size <= split_size:
+        return [input_path]
 
+    parts = max(2, math.ceil(file_size / split_size))
+    last_sizes = []
+    for attempt in range(max_attempts):
         duration_per_part = total_duration / parts
-        split_files = []
-        for i in range(parts):
-            await update_status.force(
-                f"✂️ Splitting {os.path.basename(input_path)}\nPart {i + 1}/{parts}"
+        attempt_files = []
+        try:
+            for i in range(parts):
+                await update_status.force(
+                    f"✂️ Splitting {os.path.basename(input_path)}\n"
+                    f"Part {i + 1}/{parts}"
+                )
+                output_path = f"{output_prefix}.{i + 1:03d}{original_ext}"
+                # Track the path before running ffmpeg so a partial file from
+                # a failed split is cleaned up too.
+                attempt_files.append(output_path)
+                cmd = [
+                    "xtra", "-y", "-loglevel", "error",
+                    "-ss", str(i * duration_per_part),
+                    "-i", input_path, "-t", str(duration_per_part),
+                    "-c", "copy", "-map", "0",
+                    "-avoid_negative_ts", "make_zero",
+                    output_path,
+                ]
+                split_proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, split_err = await split_proc.communicate()
+                if split_proc.returncode != 0:
+                    raise RuntimeError(
+                        "ffmpeg split failed: "
+                        f"{split_err.decode(errors='replace')[-500:]}"
+                    )
+                if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+                    raise RuntimeError(
+                        f"ffmpeg produced no output for part {i + 1}"
+                    )
+
+            sizes = [os.path.getsize(path) for path in attempt_files]
+            if all(size <= split_size for size in sizes):
+                return attempt_files
+            last_sizes = sizes
+            logger.warning(
+                f"Split attempt {attempt + 1} produced oversized parts "
+                f"({', '.join(format_size(size) for size in sizes)}); "
+                f"retrying with {parts + 1} parts"
             )
-            output_path = f"{output_prefix}.{i + 1:03d}{original_ext}"
-            cmd = [
-                "xtra", "-y", "-ss", str(i * duration_per_part),
-                "-i", input_path, "-t", str(duration_per_part),
-                "-c", "copy", "-map", "0",
-                "-avoid_negative_ts", "make_zero",
-                output_path,
-            ]
-            proc = await asyncio.create_subprocess_exec(*cmd)
-            await proc.wait()
-            split_files.append(output_path)
-        return split_files
-    except Exception as e:
-        logger.error(f"Split error: {e}")
-        raise
+        except Exception:
+            for path in attempt_files:
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+            raise
+
+        for path in attempt_files:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+        parts += 1
+
+    raise RuntimeError(
+        f"Could not split the video under {format_size(split_size)} "
+        f"(last sizes: {', '.join(format_size(size) for size in last_sizes)})"
+    )
 
 
 def split_raw_file(path, part_size, chunk_size=8 * 1024 * 1024):
@@ -5513,6 +5576,13 @@ async def process_single_url(client, message, user_id, download_url,
         if own_thumb and thumb_path and os.path.exists(thumb_path):
             try:
                 os.remove(thumb_path)
+            except Exception:
+                pass
+        # Remove the downloaded file even when splitting or uploading failed,
+        # so a failed job cannot leave multi-gigabyte files behind.
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
             except Exception:
                 pass
 

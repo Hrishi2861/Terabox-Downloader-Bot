@@ -164,7 +164,8 @@ links or replies to normal messages in groups.
 
   Accepted colours are `blue`/`primary`, `green`/`success`, `red`/`danger`,
   and `default`/`none`. Telegram supports only these button styles; arbitrary
-  hex colours are not possible. Omitted colours default to blue. Up to 100
+  hex colours are not possible. If no colour is given, the button uses
+  Telegram's default style (no forced colour). Up to 100
   buttons are allowed and button text must be 64 characters or fewer.
 
   The bot tracks every private user it sees so future broadcasts can reach
