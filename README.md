@@ -113,10 +113,12 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   folders are not cut short by Telegram rate limits. Videos
   use the normal video pipeline, images are sent as photos (up to Telegram's
   10 MB photo limit; larger images are sent as documents), and everything
-  else is sent as a document. In *Zipped* mode the same parallel downloads
-  are archived with the `zip` binary (falling back to `7z` and then Python's
-  `zipfile`), split into numbered volumes when the archive exceeds the
-  upload limit.
+  else is sent as a document. Large videos are split by **byte size**, not by
+  duration: each part stays under the 2 GB bot upload limit, or under the
+  4 GB limit when `USER_SESSION_STRING` is configured. In *Zipped* mode the
+  same parallel downloads are archived with the `zip` binary (falling back to
+  `7z` and then Python's `zipfile`), split into numbered volumes when the
+  archive exceeds the upload limit.
 - Pending setting inputs expire after 5 minutes and can be aborted with
   `/cancel`.
 
@@ -142,14 +144,21 @@ links or replies to normal messages in groups.
   link to the discussion group. The setting is stored in MongoDB and
   survives restarts.
 - `/broadcast` starts an owner-only broadcast composer. Pick an audience
-  (`All users`, `Premium`, `Free`, or custom user IDs), choose HTML or
-  Markdown, send the message text, and then send the inline buttons (or
-  press **Skip buttons**). A preview is shown before anything is sent, with
-  controls to edit the text, edit the buttons, change the audience, send, or
-  cancel. Sending runs in the background with live progress and a final
-  sent/blocked/failed summary. Each run is stored in the `broadcasts`
-  collection for auditing, and users who blocked the bot are skipped on
-  later runs.
+  (`All users`, `Premium`, `Free`, or custom user IDs), optionally attach a
+  photo or video, choose HTML or Markdown, send the message text (or caption),
+  and then send the inline buttons (or press **Skip buttons**). Each composer
+  step is posted as a new message and the previous step is deleted, so the
+  chat only shows the current step. A preview is shown before anything is
+  sent, with controls to edit the text, edit the media, edit the buttons,
+  change the audience, send, or cancel. Sending runs in the background with
+  live progress and a final sent/blocked/failed summary. Each run is stored in
+  the `broadcasts` collection for auditing, and users who blocked the bot are
+  skipped on later runs.
+
+  Photo and video broadcasts reuse the file the owner sends, so the media is
+  uploaded once and then delivered to every recipient. Captions are limited to
+  Telegram's 1,024-character caption limit; text-only broadcasts can use up to
+  4,096 characters.
 
   Button syntax follows ControllerBot: one line per row, and `|` separates
   buttons in the same row (maximum 3). The button title and URL are separated

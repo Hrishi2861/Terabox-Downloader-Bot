@@ -2946,9 +2946,43 @@ BROADCAST_STYLES = {
 broadcast_sessions = {}
 broadcast_by_owner = {}
 
+BROADCAST_CAPTION_LIMIT = 1024
+
+
+async def broadcast_replace_menu(client, session, text, reply_markup=None,
+                                 parse_mode=ParseMode.HTML):
+    """Post the new composer step, then delete the previous one.
+
+    Sending first keeps the composer usable if Telegram rejects the new text.
+    """
+    old = session.get("menu_message")
+    try:
+        message = await client.send_message(
+            session["chat_id"], text,
+            reply_markup=reply_markup,
+            parse_mode=parse_mode,
+        )
+    except Exception as e:
+        logger.warning(f"Could not send broadcast message: {e}")
+        return None
+    session["menu_message"] = message
+    if old is not None and old is not message:
+        try:
+            await old.delete()
+        except Exception:
+            pass
+    return message
+
 
 def broadcast_format_label(parse_mode):
     return "Markdown" if parse_mode == "markdown" else "HTML"
+
+
+def broadcast_media_label(media_type):
+    return {
+        "photo": "Photo",
+        "video": "Video",
+    }.get(media_type, "Text")
 
 
 def broadcast_parse_mode(session):
@@ -3038,15 +3072,55 @@ def broadcast_preview_keyboard(token, count):
                 style=ButtonStyle.PRIMARY,
             ),
             InlineKeyboardButton(
-                "🔘 Edit buttons", callback_data=f"bc:{token}:editbtn",
+                "🖼 Edit media", callback_data=f"bc:{token}:editmedia",
                 style=ButtonStyle.PRIMARY,
             ),
         ],
         [
             InlineKeyboardButton(
+                "🔘 Edit buttons", callback_data=f"bc:{token}:editbtn",
+                style=ButtonStyle.PRIMARY,
+            ),
+            InlineKeyboardButton(
                 "👥 Change audience", callback_data=f"bc:{token}:audmenu",
                 style=ButtonStyle.PRIMARY,
             ),
+        ],
+        [
+            InlineKeyboardButton(
+                "❌ Cancel", callback_data=f"bc:{token}:cancel",
+                style=ButtonStyle.DANGER,
+            ),
+        ],
+    ])
+
+
+def broadcast_media_keyboard(token, media_type=None):
+    photo_style = (
+        ButtonStyle.SUCCESS if media_type == "photo" else ButtonStyle.PRIMARY
+    )
+    video_style = (
+        ButtonStyle.SUCCESS if media_type == "video" else ButtonStyle.PRIMARY
+    )
+    skip_label = "🗑 Remove media" if media_type else "⏭ Skip media"
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "🖼 Photo", callback_data=f"bc:{token}:media:photo",
+                style=photo_style,
+            ),
+            InlineKeyboardButton(
+                "🎬 Video", callback_data=f"bc:{token}:media:video",
+                style=video_style,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                skip_label, callback_data=f"bc:{token}:media:skip",
+                style=ButtonStyle.PRIMARY,
+            ),
+        ],
+        [
             InlineKeyboardButton(
                 "❌ Cancel", callback_data=f"bc:{token}:cancel",
                 style=ButtonStyle.DANGER,
@@ -3178,13 +3252,37 @@ def broadcast_audience_prompt(session):
             "<code>&lt;pre&gt;</code>, <code>&lt;blockquote&gt;</code>, "
             "<code>&lt;tg-spoiler&gt;</code>."
         )
+    media_type = session.get("media_type")
+    if media_type:
+        media_line = (
+            f"Media: <b>{broadcast_media_label(media_type)}</b> "
+            f"(caption limit {BROADCAST_CAPTION_LIMIT:,} characters)\n"
+            "Send the caption, or /skip to send the media without a caption."
+        )
+    else:
+        media_line = "Send the text as your next message."
     return (
         "📝 <b>Send the message text</b>\n\n"
         f"Audience: <b>{broadcast_audience_label(session['audience'])}</b> "
         f"({session.get('target_count', 0):,})\n"
-        f"Format: <b>{broadcast_format_label(session['parse_mode'])}</b>\n\n"
-        f"{formatting}\n\n"
-        "Send the text as your next message."
+        f"Format: <b>{broadcast_format_label(session['parse_mode'])}</b>\n"
+        f"{media_line}\n\n"
+        f"{formatting}"
+    )
+
+
+def broadcast_media_prompt(session):
+    media_type = session.get("media_type")
+    if media_type:
+        current = f"Current media: <b>{broadcast_media_label(media_type)}</b>\n\n"
+    else:
+        current = "No media attached yet.\n\n"
+    return (
+        "🖼 <b>Attach photo or video?</b>\n\n"
+        f"{current}"
+        "Tap Photo or Video, then send the file in this chat. "
+        "It will be reused for every recipient.\n\n"
+        "Press Skip to send a text-only broadcast."
     )
 
 
@@ -3221,6 +3319,7 @@ def broadcast_preview_text(session):
         f"Audience: <b>{broadcast_audience_label(session['audience'])}</b>\n"
         f"Recipients: <b>{session.get('target_count', 0):,}</b>\n"
         f"Format: <b>{broadcast_format_label(session['parse_mode'])}</b>\n"
+        f"Media: <b>{broadcast_media_label(session.get('media_type'))}</b>\n"
         f"Buttons: <b>{button_count}</b>\n\n"
         "Tap Send to start the broadcast."
     )
@@ -3285,70 +3384,75 @@ async def broadcast_session_sweeper():
 async def show_broadcast_audience_menu(client, session):
     session["stage"] = "audience"
     session["last_activity"] = time.time()
-    try:
-        await session["menu_message"].edit_text(
-            broadcast_menu_text(session["parse_mode"]),
-            reply_markup=broadcast_audience_keyboard(
-                session["token"], session["parse_mode"]
-            ),
-            parse_mode=ParseMode.HTML,
-        )
-    except Exception as e:
-        logger.warning(f"Could not show broadcast audience menu: {e}")
+    await broadcast_replace_menu(
+        client, session,
+        broadcast_menu_text(session["parse_mode"]),
+        reply_markup=broadcast_audience_keyboard(
+            session["token"], session["parse_mode"]
+        ),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def prompt_broadcast_media(client, session):
+    session["stage"] = "media"
+    session["last_activity"] = time.time()
+    await broadcast_replace_menu(
+        client, session,
+        broadcast_media_prompt(session),
+        reply_markup=broadcast_media_keyboard(
+            session["token"], session.get("media_type")
+        ),
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def prompt_broadcast_text(client, session):
     session["stage"] = "text"
     session["last_activity"] = time.time()
-    try:
-        await session["menu_message"].edit_text(
-            broadcast_audience_prompt(session),
-            reply_markup=broadcast_cancel_keyboard(session["token"]),
-            parse_mode=ParseMode.HTML,
-        )
-    except Exception as e:
-        logger.warning(f"Could not show broadcast text prompt: {e}")
+    await broadcast_replace_menu(
+        client, session,
+        broadcast_audience_prompt(session),
+        reply_markup=broadcast_cancel_keyboard(session["token"]),
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def prompt_broadcast_buttons(client, session):
     session["stage"] = "buttons"
     session["last_activity"] = time.time()
-    try:
-        await session["menu_message"].edit_text(
-            broadcast_buttons_prompt(session),
-            reply_markup=InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton(
-                        "➡️ Skip buttons",
-                        callback_data=f"bc:{session['token']}:skipbtn",
-                        style=ButtonStyle.PRIMARY,
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        "❌ Cancel",
-                        callback_data=f"bc:{session['token']}:cancel",
-                        style=ButtonStyle.DANGER,
-                    )
-                ],
-            ]),
-            parse_mode=ParseMode.HTML,
-        )
-    except Exception as e:
-        logger.warning(f"Could not show broadcast buttons prompt: {e}")
+    await broadcast_replace_menu(
+        client, session,
+        broadcast_buttons_prompt(session),
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    "➡️ Skip buttons",
+                    callback_data=f"bc:{session['token']}:skipbtn",
+                    style=ButtonStyle.PRIMARY,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "❌ Cancel",
+                    callback_data=f"bc:{session['token']}:cancel",
+                    style=ButtonStyle.DANGER,
+                )
+            ],
+        ]),
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def prompt_broadcast_custom_ids(client, session):
     session["stage"] = "custom_ids"
     session["last_activity"] = time.time()
-    try:
-        await session["menu_message"].edit_text(
-            broadcast_custom_prompt(session),
-            reply_markup=broadcast_cancel_keyboard(session["token"]),
-            parse_mode=ParseMode.HTML,
-        )
-    except Exception as e:
-        logger.warning(f"Could not show custom IDs prompt: {e}")
+    await broadcast_replace_menu(
+        client, session,
+        broadcast_custom_prompt(session),
+        reply_markup=broadcast_cancel_keyboard(session["token"]),
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def send_broadcast_preview(client, session):
@@ -3359,16 +3463,38 @@ async def send_broadcast_preview(client, session):
         except Exception:
             pass
     session["preview_message"] = None
+    media_type = session.get("media_type")
+    media_file_id = session.get("media_file_id")
+    text = session.get("text") or ""
     try:
-        preview = await client.send_message(
-            session["chat_id"],
-            session["text"],
-            parse_mode=broadcast_parse_mode(session),
-            reply_markup=broadcast_buttons_from_rows(
-                session.get("buttons") or []
-            ),
-            disable_web_page_preview=True,
-        )
+        if media_type == "photo":
+            preview = await client.send_photo(
+                session["chat_id"], media_file_id,
+                caption=text or None,
+                parse_mode=broadcast_parse_mode(session) if text else None,
+                reply_markup=broadcast_buttons_from_rows(
+                    session.get("buttons") or []
+                ),
+            )
+        elif media_type == "video":
+            preview = await client.send_video(
+                session["chat_id"], media_file_id,
+                caption=text or None,
+                parse_mode=broadcast_parse_mode(session) if text else None,
+                reply_markup=broadcast_buttons_from_rows(
+                    session.get("buttons") or []
+                ),
+            )
+        else:
+            preview = await client.send_message(
+                session["chat_id"],
+                text,
+                parse_mode=broadcast_parse_mode(session),
+                reply_markup=broadcast_buttons_from_rows(
+                    session.get("buttons") or []
+                ),
+                disable_web_page_preview=True,
+            )
         session["preview_message"] = preview
         return True, None
     except Exception as e:
@@ -3381,41 +3507,70 @@ async def show_broadcast_preview_controls(client, session):
         return
     session["stage"] = "preview"
     session["last_activity"] = time.time()
-    try:
-        await session["menu_message"].edit_text(
-            broadcast_preview_text(session),
-            reply_markup=broadcast_preview_keyboard(
-                session["token"], session.get("target_count", 0)
-            ),
-            parse_mode=ParseMode.HTML,
-        )
-    except Exception as e:
-        logger.warning(f"Could not show broadcast preview controls: {e}")
+    await broadcast_replace_menu(
+        client, session,
+        broadcast_preview_text(session),
+        reply_markup=broadcast_preview_keyboard(
+            session["token"], session.get("target_count", 0)
+        ),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def continue_after_audience(client, session):
+    """Resume the composer after an audience is chosen or changed."""
+    if (
+        session.get("after_audience") == "preview"
+        and session.get("text") is not None
+    ):
+        ok, error = await send_broadcast_preview(client, session)
+        if not ok:
+            await broadcast_replace_menu(
+                client, session,
+                "⚠️ Telegram rejected the preview.\n\n"
+                f"<code>{escape(str(error)[:900])}</code>\n\n"
+                "Send the text again to fix it.",
+                reply_markup=broadcast_cancel_keyboard(session["token"]),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        await show_broadcast_preview_controls(client, session)
+        return
+    session["after_media"] = "text"
+    await prompt_broadcast_media(client, session)
 
 
 async def handle_broadcast_text(client, session, text):
-    if not text or not text.strip():
-        await session["menu_message"].edit_text(
-            "⚠️ The message text cannot be empty.\n\n" + broadcast_audience_prompt(session),
+    media_type = session.get("media_type")
+    stripped = (text or "").strip()
+    if not stripped and not media_type:
+        await broadcast_replace_menu(
+            client, session,
+            "⚠️ The message text cannot be empty.\n\n"
+            + broadcast_audience_prompt(session),
             reply_markup=broadcast_cancel_keyboard(session["token"]),
             parse_mode=ParseMode.HTML,
         )
         return
-    if len(text) > BROADCAST_TEXT_LIMIT:
-        await session["menu_message"].edit_text(
-            f"⚠️ Telegram allows at most {BROADCAST_TEXT_LIMIT} characters "
-            f"per message. Your text has {len(text):,}.\n\n"
+    limit = BROADCAST_CAPTION_LIMIT if media_type else BROADCAST_TEXT_LIMIT
+    if len(text or "") > limit:
+        label = "caption" if media_type else "message"
+        await broadcast_replace_menu(
+            client, session,
+            f"⚠️ Telegram allows at most {limit:,} characters "
+            f"per {label}. Your text has {len(text):,}.\n\n"
             + broadcast_audience_prompt(session),
             reply_markup=broadcast_cancel_keyboard(session["token"]),
             parse_mode=ParseMode.HTML,
         )
         return
 
-    session["text"] = text
+    session["text"] = text or ""
     session["last_activity"] = time.time()
     ok, error = await send_broadcast_preview(client, session)
     if not ok:
-        await session["menu_message"].edit_text(
+        await broadcast_replace_menu(
+            client, session,
             "⚠️ Telegram rejected the preview.\n\n"
             f"<code>{escape(str(error)[:900])}</code>\n\n"
             "Fix the formatting and send the text again.",
@@ -3438,7 +3593,8 @@ async def handle_broadcast_buttons(client, session, text):
         rows, errors = parse_broadcast_buttons(text)
         if errors:
             error_text = "\n".join(f"• {escape(str(err))}" for err in errors[:8])
-            await session["menu_message"].edit_text(
+            await broadcast_replace_menu(
+                client, session,
                 "⚠️ <b>Button format errors</b>\n\n"
                 f"{error_text}\n\n" + broadcast_buttons_prompt(session),
                 reply_markup=InlineKeyboardMarkup([
@@ -3465,7 +3621,8 @@ async def handle_broadcast_buttons(client, session, text):
     session["last_activity"] = time.time()
     ok, error = await send_broadcast_preview(client, session)
     if not ok:
-        await session["menu_message"].edit_text(
+        await broadcast_replace_menu(
+            client, session,
             "⚠️ Telegram rejected the preview.\n\n"
             f"<code>{escape(str(error)[:900])}</code>\n\n"
             "Fix the buttons and send them again.",
@@ -3474,6 +3631,80 @@ async def handle_broadcast_buttons(client, session, text):
         )
         return
     await show_broadcast_preview_controls(client, session)
+
+
+async def handle_broadcast_media(client, message, session):
+    expected = session.get("pending_media_type")
+    if not expected:
+        if message.photo:
+            expected = "photo"
+        elif message.video:
+            expected = "video"
+        else:
+            return
+    if expected == "photo":
+        if not message.photo:
+            await message.reply_text(
+                "Send a photo, or use the buttons above to skip."
+            )
+            return
+        file_id = message.photo[-1].file_id
+    else:
+        if not message.video:
+            await message.reply_text(
+                "Send a video, or use the buttons above to skip."
+            )
+            return
+        file_id = message.video.file_id
+
+    session["media_type"] = expected
+    session["media_file_id"] = file_id
+    session["pending_media_type"] = None
+    session["last_activity"] = time.time()
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    if session.get("after_media") == "preview":
+        ok, error = await send_broadcast_preview(client, session)
+        if not ok:
+            await broadcast_replace_menu(
+                client, session,
+                "⚠️ Telegram rejected the preview.\n\n"
+                f"<code>{escape(str(error)[:900])}</code>\n\n"
+                "Try another file or change the text.",
+                reply_markup=broadcast_media_keyboard(
+                    session["token"], session.get("media_type")
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        await show_broadcast_preview_controls(client, session)
+    else:
+        await prompt_broadcast_text(client, session)
+
+
+async def skip_broadcast_media(client, session):
+    session["media_type"] = None
+    session["media_file_id"] = None
+    session["pending_media_type"] = None
+    session["last_activity"] = time.time()
+    if session.get("after_media") == "preview":
+        ok, error = await send_broadcast_preview(client, session)
+        if not ok:
+            await broadcast_replace_menu(
+                client, session,
+                "⚠️ Telegram rejected the preview.\n\n"
+                f"<code>{escape(str(error)[:900])}</code>\n\n"
+                "Try another file or change the text.",
+                reply_markup=broadcast_media_keyboard(session["token"]),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        await show_broadcast_preview_controls(client, session)
+    else:
+        await prompt_broadcast_text(client, session)
 
 
 async def handle_broadcast_custom_ids(client, session, text):
@@ -3494,7 +3725,8 @@ async def handle_broadcast_custom_ids(client, session, text):
 
     ids = sorted(set(ids))
     if invalid:
-        await session["menu_message"].edit_text(
+        await broadcast_replace_menu(
+            client, session,
             "⚠️ Invalid user IDs: "
             f"<code>{escape(', '.join(invalid[:10]))}</code>\n\n"
             + broadcast_custom_prompt(session),
@@ -3503,7 +3735,8 @@ async def handle_broadcast_custom_ids(client, session, text):
         )
         return
     if not ids:
-        await session["menu_message"].edit_text(
+        await broadcast_replace_menu(
+            client, session,
             "⚠️ No valid user IDs found.\n\n" + broadcast_custom_prompt(session),
             reply_markup=broadcast_cancel_keyboard(session["token"]),
             parse_mode=ParseMode.HTML,
@@ -3514,7 +3747,7 @@ async def handle_broadcast_custom_ids(client, session, text):
     session["custom_ids"] = ids
     session["target_ids"] = ids
     session["target_count"] = len(ids)
-    await prompt_broadcast_text(client, session)
+    await continue_after_audience(client, session)
 
 
 def create_broadcast_record(session):
@@ -3526,6 +3759,8 @@ def create_broadcast_record(session):
             "owner_id": session["owner_id"],
             "text": session.get("text"),
             "parse_mode": session.get("parse_mode"),
+            "media_type": session.get("media_type"),
+            "media_file_id": session.get("media_file_id"),
             "buttons": session.get("buttons") or [],
             "audience": session.get("audience"),
             "total": session.get("target_count", 0),
@@ -3568,14 +3803,12 @@ async def update_broadcast_progress(client, session, job):
         f"Failed: {job.get('failed', 0):,}\n"
         f"Remaining: {max(0, total - processed):,}"
     )
-    try:
-        await session["menu_message"].edit_text(
-            text,
-            reply_markup=broadcast_cancel_keyboard(session["token"]),
-            parse_mode=ParseMode.HTML,
-        )
-    except Exception:
-        pass
+    await broadcast_replace_menu(
+        client, session,
+        text,
+        reply_markup=broadcast_cancel_keyboard(session["token"]),
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def broadcast_worker(client, token):
@@ -3588,22 +3821,41 @@ async def broadcast_worker(client, token):
     parse_mode = broadcast_parse_mode(session)
     keyboard = broadcast_buttons_from_rows(session.get("buttons") or [])
     text = session.get("text") or ""
+    media_type = session.get("media_type")
+    media_file_id = session.get("media_file_id")
     started = time.time()
     last_update = 0.0
 
     for index, uid in enumerate(targets, 1):
         if job.get("cancelled"):
             break
+        if media_type == "photo":
+            operation = lambda uid=uid: client.send_photo(
+                uid, media_file_id,
+                caption=text or None,
+                parse_mode=parse_mode if text else None,
+                reply_markup=keyboard,
+            )
+        elif media_type == "video":
+            operation = lambda uid=uid: client.send_video(
+                uid, media_file_id,
+                caption=text or None,
+                parse_mode=parse_mode if text else None,
+                reply_markup=keyboard,
+            )
+        else:
+            operation = lambda uid=uid: client.send_message(
+                uid,
+                text,
+                parse_mode=parse_mode,
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
         try:
             await telegram_call_with_flood_retry(
-                lambda uid=uid: client.send_message(
-                    uid,
-                    text,
-                    parse_mode=parse_mode,
-                    reply_markup=keyboard,
-                    disable_web_page_preview=True,
-                ),
+                operation,
                 f"broadcasting to {uid}",
+                paced=bool(media_type),
             )
             job["sent"] = job.get("sent", 0) + 1
         except (UserIsBlocked, InputUserDeactivated, PeerIdInvalid):
@@ -3634,12 +3886,9 @@ async def broadcast_worker(client, token):
         f"Processed: {job.get('processed', 0):,} / {total:,}\n"
         f"Time: {minutes}m {seconds}s"
     )
-    try:
-        await session["menu_message"].edit_text(
-            summary, parse_mode=ParseMode.HTML
-        )
-    except Exception as e:
-        logger.warning(f"Could not send broadcast summary: {e}")
+    await broadcast_replace_menu(
+        client, session, summary, parse_mode=ParseMode.HTML
+    )
 
     await asyncio.to_thread(finish_broadcast_record, token, status, job)
     broadcast_sessions.pop(token, None)
@@ -3709,6 +3958,11 @@ async def broadcast_command(client: Client, message: Message):
         "target_ids": [],
         "target_count": 0,
         "text": None,
+        "media_type": None,
+        "media_file_id": None,
+        "pending_media_type": None,
+        "after_media": "text",
+        "after_audience": "media",
         "buttons": None,
         "after_text": "buttons",
         "menu_message": menu,
@@ -3746,6 +4000,12 @@ async def broadcast_input(client: Client, message: Message):
         if command == "/skip" and session.get("stage") == "buttons":
             await handle_broadcast_buttons(client, session, "")
             raise StopPropagation
+        if command == "/skip" and session.get("stage") == "text":
+            await handle_broadcast_text(client, session, "")
+            raise StopPropagation
+        if command == "/skip" and session.get("stage") == "media":
+            await skip_broadcast_media(client, session)
+            raise StopPropagation
         if command == "/broadcast":
             await message.reply_text(
                 "Finish or cancel the current broadcast first."
@@ -3760,6 +4020,10 @@ async def broadcast_input(client: Client, message: Message):
         await handle_broadcast_buttons(client, session, text)
     elif session.get("stage") == "custom_ids":
         await handle_broadcast_custom_ids(client, session, text)
+    elif session.get("stage") == "media":
+        await message.reply_text(
+            "Send a photo or video, or use the buttons above to skip."
+        )
     elif session.get("stage") == "sending":
         await message.reply_text(
             "This broadcast is still running. Use the Cancel button to stop it."
@@ -3772,6 +4036,18 @@ async def broadcast_input(client: Client, message: Message):
         await message.reply_text(
             "Choose an audience using the buttons above."
         )
+    raise StopPropagation
+
+
+@app.on_message(private_message_filter & (filters.photo | filters.video),
+                group=-3)
+async def broadcast_media_input(client: Client, message: Message):
+    if not message.from_user or message.from_user.id != OWNER_ID:
+        return
+    session = await get_broadcast_session(OWNER_ID, client=client)
+    if not session or session.get("stage") != "media":
+        return
+    await handle_broadcast_media(client, message, session)
     raise StopPropagation
 
 
@@ -3814,12 +4090,10 @@ async def broadcast_callback(client: Client, callback_query):
             job = session.get("job")
             if job:
                 job["cancelled"] = True
-            try:
-                await callback_query.message.edit_text(
-                    "⏹ Cancelling broadcast…", parse_mode=None
-                )
-            except Exception:
-                pass
+            await broadcast_replace_menu(
+                client, session,
+                "⏹ Cancelling broadcast…", parse_mode=None,
+            )
             await callback_query.answer("Stopping…")
         else:
             await close_broadcast_session(
@@ -3861,11 +4135,12 @@ async def broadcast_callback(client: Client, callback_query):
         session["audience"] = audience
         session["target_ids"] = ids
         session["target_count"] = len(ids)
-        await prompt_broadcast_text(client, session)
+        await continue_after_audience(client, session)
         await callback_query.answer()
         return
 
     if action == "audmenu":
+        session["after_audience"] = "preview"
         await show_broadcast_audience_menu(client, session)
         await callback_query.answer()
         return
@@ -3874,6 +4149,37 @@ async def broadcast_callback(client: Client, callback_query):
         session["after_text"] = "preview"
         await prompt_broadcast_text(client, session)
         await callback_query.answer()
+        return
+
+    if action == "editmedia":
+        session["after_media"] = "preview"
+        session["pending_media_type"] = None
+        await prompt_broadcast_media(client, session)
+        await callback_query.answer()
+        return
+
+    if action == "media" and len(parts) >= 4:
+        choice = parts[3]
+        if choice == "skip":
+            await skip_broadcast_media(client, session)
+            await callback_query.answer("Media skipped.")
+            return
+        if choice not in ("photo", "video"):
+            await callback_query.answer("Invalid media type.", show_alert=True)
+            return
+        session["pending_media_type"] = choice
+        session["stage"] = "media"
+        await broadcast_replace_menu(
+            client, session,
+            f"📤 <b>Send the {broadcast_media_label(choice).lower()}</b>\n\n"
+            "It will be reused for every recipient.\n"
+            "Press Skip to send without media.",
+            reply_markup=broadcast_media_keyboard(
+                session["token"], session.get("media_type")
+            ),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer(f"Send a {choice}.")
         return
 
     if action == "editbtn":
@@ -5151,21 +5457,9 @@ def build_video_kwargs(caption, duration, width, height, thumb, progress_func):
     return kwargs
 
 
-async def split_video_with_ffmpeg(input_path, output_prefix, split_size,
-                                  status_message, update_status,
-                                  max_attempts=6):
-    """Split a video into stream-copied parts that are each small enough.
-
-    Splitting by equal duration is not enough: a variable-bitrate video can
-    put much more data in the second half, so a two-part split of a 3.8 GB
-    file can still produce a part above Telegram's 2000 MiB upload limit.
-    Validate the real output sizes and retry with one more part until every
-    part fits.
-    """
-    original_ext = os.path.splitext(input_path)[1].lower() or ".mp4"
+async def _run_ffprobe(args):
     proc = await asyncio.create_subprocess_exec(
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", input_path,
+        "ffprobe", *args,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -5174,11 +5468,217 @@ async def split_video_with_ffmpeg(input_path, output_prefix, split_size,
         raise RuntimeError(
             f"ffprobe failed: {stderr.decode(errors='replace')[-500:]}"
         )
+    return stdout.decode(errors="replace")
+
+
+async def _probe_media_timing(input_path):
+    text = await _run_ffprobe([
+        "-v", "error", "-show_entries", "format=duration,start_time",
+        "-of", "default=noprint_wrappers=1", input_path,
+    ])
+    values = {}
+    for line in text.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
     try:
-        total_duration = float(stdout.decode().strip())
+        duration = float(values.get("duration") or 0)
+        start_time = float(values.get("start_time") or 0)
     except ValueError as e:
-        raise RuntimeError("Could not read the video duration") from e
-    if total_duration <= 0:
+        raise RuntimeError("Could not read the video timing") from e
+    return duration, start_time
+
+
+async def _probe_video_keyframes(input_path):
+    """Return (timestamp, cumulative_bytes) for the main video's keyframes."""
+    stream_text = await _run_ffprobe([
+        "-v", "error", "-show_entries", "stream=index,codec_type",
+        "-of", "csv=p=0", input_path,
+    ])
+    video_indexes = set()
+    for line in stream_text.splitlines():
+        parts = line.split(",")
+        if len(parts) < 2 or parts[1].strip() != "video":
+            continue
+        try:
+            video_indexes.add(int(parts[0]))
+        except ValueError:
+            continue
+    if not video_indexes:
+        return []
+
+    packet_text = await _run_ffprobe([
+        "-v", "error",
+        "-show_entries", "packet=stream_index,pts_time,size,flags",
+        "-of", "csv=p=0", input_path,
+    ])
+    cumulative = 0
+    counts = {}
+    keyframes = {}
+    for line in packet_text.splitlines():
+        parts = line.split(",")
+        if len(parts) < 4:
+            continue
+        try:
+            stream_index = int(parts[0])
+            size = int(parts[2])
+        except ValueError:
+            continue
+        cumulative += max(0, size)
+        if stream_index not in video_indexes:
+            continue
+        counts[stream_index] = counts.get(stream_index, 0) + 1
+        if "K" not in parts[3]:
+            continue
+        try:
+            pts = float(parts[1])
+        except ValueError:
+            continue
+        keyframes.setdefault(stream_index, []).append((pts, cumulative))
+    if not counts:
+        return []
+    main_index = max(counts, key=counts.get)
+    return keyframes.get(main_index, [])
+
+
+def _plan_size_boundaries(keyframes, target_bytes, start_time, end_time):
+    """Pick keyframe timestamps so each byte-sized segment stays under target."""
+    if len(keyframes) < 2:
+        return None
+    boundaries = []
+    segment_start_bytes = 0
+    segment_start_time = start_time
+    index = 0
+    total = len(keyframes)
+
+    while index < total:
+        while (
+            index < total
+            and keyframes[index][0] <= segment_start_time + 0.001
+        ):
+            index += 1
+        if index >= total:
+            break
+
+        end = index
+        while (
+            end + 1 < total
+            and keyframes[end + 1][1] - segment_start_bytes <= target_bytes
+        ):
+            end += 1
+        if keyframes[end][1] - segment_start_bytes > target_bytes:
+            # A single keyframe interval is larger than the target; stream
+            # copy cannot split it safely by size.
+            return None
+        if end + 1 >= total:
+            break
+
+        boundary = keyframes[end][0]
+        if boundary <= segment_start_time + 0.001:
+            return None
+        if boundary >= end_time - 0.5:
+            break
+        boundaries.append(boundary)
+        segment_start_time = boundary
+        segment_start_bytes = keyframes[end][1]
+        index = end + 1
+
+    return boundaries
+
+
+async def _run_segment_split(input_path, output_prefix, boundaries, ext):
+    output_pattern = f"{output_prefix}.%03d{ext}"
+    file_pattern = glob.escape(output_prefix) + ".*" + ext
+    for path in glob.glob(file_pattern):
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+
+    times = ",".join(f"{value:.6f}" for value in boundaries)
+    proc = await asyncio.create_subprocess_exec(
+        "xtra", "-y", "-loglevel", "error", "-i", input_path,
+        "-map", "0", "-c", "copy",
+        "-f", "segment", "-segment_times", times,
+        "-reset_timestamps", "1", "-segment_start_number", "1",
+        output_pattern,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        for path in glob.glob(file_pattern):
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+        raise RuntimeError(
+            "ffmpeg size split failed: "
+            f"{stderr.decode(errors='replace')[-500:]}"
+        )
+
+    files = sorted(glob.glob(file_pattern))
+    if not files:
+        raise RuntimeError("ffmpeg produced no split parts")
+    return files
+
+
+async def _split_video_by_size(input_path, output_prefix, split_size,
+                               update_status):
+    await update_status.force("📊 Analyzing video for size-based split…")
+    duration, start_time = await _probe_media_timing(input_path)
+    if duration <= 0:
+        return None
+    keyframes = await _probe_video_keyframes(input_path)
+    if len(keyframes) < 2:
+        return None
+
+    original_ext = os.path.splitext(input_path)[1].lower() or ".mp4"
+    margin = min(16 * 1024 * 1024, max(1, split_size // 50))
+    target = max(1, split_size - margin)
+
+    for attempt in range(3):
+        boundaries = _plan_size_boundaries(
+            keyframes, target, start_time, start_time + duration
+        )
+        if not boundaries:
+            return None
+        await update_status.force(
+            f"✂️ Splitting {os.path.basename(input_path)} by size\n"
+            f"{len(boundaries) + 1} parts"
+        )
+        files = await _run_segment_split(
+            input_path, output_prefix, boundaries, original_ext
+        )
+        sizes = [os.path.getsize(path) for path in files]
+        if all(size <= split_size for size in sizes):
+            logger.info(
+                f"Size-based split produced {len(files)} parts: "
+                f"{', '.join(format_size(size) for size in sizes)}"
+            )
+            return files
+        logger.warning(
+            f"Size split attempt {attempt + 1} produced oversized parts "
+            f"({', '.join(format_size(size) for size in sizes)}); "
+            f"retrying with a smaller target"
+        )
+        for path in files:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+        target = max(1, int(target * 0.95))
+
+    return None
+
+
+async def _split_video_by_duration(input_path, output_prefix, split_size,
+                                   status_message, update_status,
+                                   max_attempts=6):
+    """Fallback: split by equal duration, then retry if a part is too large."""
+    original_ext = os.path.splitext(input_path)[1].lower() or ".mp4"
+    duration, _ = await _probe_media_timing(input_path)
+    if duration <= 0:
         raise RuntimeError("Video duration is zero")
 
     file_size = os.path.getsize(input_path)
@@ -5188,7 +5688,7 @@ async def split_video_with_ffmpeg(input_path, output_prefix, split_size,
     parts = max(2, math.ceil(file_size / split_size))
     last_sizes = []
     for attempt in range(max_attempts):
-        duration_per_part = total_duration / parts
+        duration_per_part = duration / parts
         attempt_files = []
         try:
             for i in range(parts):
@@ -5229,8 +5729,8 @@ async def split_video_with_ffmpeg(input_path, output_prefix, split_size,
                 return attempt_files
             last_sizes = sizes
             logger.warning(
-                f"Split attempt {attempt + 1} produced oversized parts "
-                f"({', '.join(format_size(size) for size in sizes)}); "
+                f"Duration split attempt {attempt + 1} produced oversized "
+                f"parts ({', '.join(format_size(size) for size in sizes)}); "
                 f"retrying with {parts + 1} parts"
             )
         except Exception:
@@ -5251,6 +5751,35 @@ async def split_video_with_ffmpeg(input_path, output_prefix, split_size,
     raise RuntimeError(
         f"Could not split the video under {format_size(split_size)} "
         f"(last sizes: {', '.join(format_size(size) for size in last_sizes)})"
+    )
+
+
+async def split_video_with_ffmpeg(input_path, output_prefix, split_size,
+                                  status_message, update_status):
+    """Split a video into stream-copied parts no larger than split_size.
+
+    The primary splitter uses packet sizes and keyframe timestamps, so the
+    parts are limited by bytes rather than by duration.  If the file cannot
+    be scanned or has an unusually long keyframe interval, fall back to the
+    duration-based splitter which validates the real output sizes.
+    """
+    if os.path.getsize(input_path) <= split_size:
+        return [input_path]
+    try:
+        parts = await _split_video_by_size(
+            input_path, output_prefix, split_size, update_status
+        )
+        if parts:
+            return parts
+        logger.warning(
+            "Size-based video split unavailable; using duration fallback"
+        )
+    except Exception as e:
+        logger.warning(
+            f"Size-based video split failed: {e}; using duration fallback"
+        )
+    return await _split_video_by_duration(
+        input_path, output_prefix, split_size, status_message, update_status
     )
 
 
