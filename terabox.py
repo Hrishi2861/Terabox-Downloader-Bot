@@ -3652,7 +3652,7 @@ async def handle_broadcast_media(client, message, session):
                 "Send a photo, or use the buttons above to skip."
             )
             return
-        file_id = message.photo[-1].file_id
+        file_id = message.photo.file_id
     else:
         if not message.video:
             await message.reply_text(
