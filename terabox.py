@@ -3231,6 +3231,7 @@ def broadcast_menu_text(parse_mode):
     return (
         "📣 <b>Broadcast composer</b>\n\n"
         "Choose the audience and text format.\n"
+        "You can add a photo or video in the next step.\n"
         f"Format: <b>{broadcast_format_label(parse_mode)}</b>\n\n"
         "You can cancel at any step."
     )
@@ -3275,14 +3276,17 @@ def broadcast_media_prompt(session):
     media_type = session.get("media_type")
     if media_type:
         current = f"Current media: <b>{broadcast_media_label(media_type)}</b>\n\n"
+        skip_line = "Press Remove media to send without media."
     else:
         current = "No media attached yet.\n\n"
+        skip_line = "Press Skip to send a text-only broadcast."
     return (
         "🖼 <b>Attach photo or video?</b>\n\n"
         f"{current}"
         "Tap Photo or Video, then send the file in this chat. "
+        "Send it as a photo or video, not as a file.\n"
         "It will be reused for every recipient.\n\n"
-        "Press Skip to send a text-only broadcast."
+        f"{skip_line}"
     )
 
 
@@ -5677,6 +5681,14 @@ async def _split_video_by_duration(input_path, output_prefix, split_size,
                                    max_attempts=6):
     """Fallback: split by equal duration, then retry if a part is too large."""
     original_ext = os.path.splitext(input_path)[1].lower() or ".mp4"
+    # Remove leftovers from a failed size-based attempt before reusing the
+    # same output prefix.
+    file_pattern = glob.escape(output_prefix) + ".*" + original_ext
+    for path in glob.glob(file_pattern):
+        try:
+            os.remove(path)
+        except Exception:
+            pass
     duration, _ = await _probe_media_timing(input_path)
     if duration <= 0:
         raise RuntimeError("Video duration is zero")

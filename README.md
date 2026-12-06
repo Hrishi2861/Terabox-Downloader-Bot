@@ -114,8 +114,8 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   use the normal video pipeline, images are sent as photos (up to Telegram's
   10 MB photo limit; larger images are sent as documents), and everything
   else is sent as a document. Large videos are split by **byte size**, not by
-  duration: each part stays under the 2 GB bot upload limit, or under the
-  4 GB limit when `USER_SESSION_STRING` is configured. In *Zipped* mode the
+  duration: each part stays under the 1.95 GB bot upload limit, or under the
+  3.95 GB limit when `USER_SESSION_STRING` is configured. In *Zipped* mode the
   same parallel downloads are archived with the `zip` binary (falling back to
   `7z` and then Python's `zipfile`), split into numbered volumes when the
   archive exceeds the upload limit.
