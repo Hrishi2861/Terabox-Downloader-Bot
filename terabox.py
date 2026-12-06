@@ -4089,17 +4089,23 @@ async def render_broadcast_log_view(client, callback_query, token, data, view):
 
     await clear_broadcast_log_extras(client, token)
 
+    candidates = []
     anchor = broadcast_log_anchor.get(token)
-    target_id = anchor or getattr(
+    clicked_id = getattr(
         getattr(callback_query, "message", None), "id", None
     )
+    for candidate in (anchor, clicked_id):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+
+    target_id = None
     edited = False
-    if target_id:
+    for candidate in candidates:
         try:
             await telegram_call_with_flood_retry(
-                lambda: client.edit_message_text(
+                lambda candidate=candidate: client.edit_message_text(
                     LINK_LOG_ID,
-                    target_id,
+                    candidate,
                     chunks[0],
                     parse_mode=ParseMode.HTML,
                     disable_web_page_preview=True,
@@ -4107,11 +4113,17 @@ async def render_broadcast_log_view(client, callback_query, token, data, view):
                 ),
                 "editing the broadcast summary log",
             )
+            target_id = candidate
             edited = True
+            break
         except MessageNotModified:
+            target_id = candidate
             edited = True
+            break
         except Exception as e:
-            logger.warning(f"Could not edit broadcast summary log: {e}")
+            logger.warning(
+                f"Could not edit broadcast summary log {candidate}: {e}"
+            )
 
     if not edited:
         message = await telegram_call_with_flood_retry(
