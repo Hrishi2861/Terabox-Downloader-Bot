@@ -1,3 +1,12 @@
+import warnings
+
+# pyrotgfork ships docstrings containing invalid escape sequences. Python 3.12
+# warns about them while compiling the package, which floods the bot log on a
+# fresh container; silence only that specific packaging warning.
+warnings.filterwarnings(
+    "ignore", category=SyntaxWarning, message=r".*invalid escape sequence.*"
+)
+
 from aria2p import API as Aria2API, Client as Aria2Client
 import asyncio
 from dotenv import load_dotenv
@@ -6,7 +15,10 @@ import os
 import logging
 import math
 from pyrogram import Client, filters, idle, StopPropagation, StopTransmission
-from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from pyrogram.types import (
+    Message, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto,
+    LinkPreviewOptions,
+)
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode, ButtonStyle
 from pyrogram.errors import (
     FloodWait, InputUserDeactivated, MessageNotModified, PeerIdInvalid,
@@ -772,7 +784,7 @@ async def send_premium_log(client, text):
     try:
         await client.send_message(
             PREMIUM_INFO_ID, text, parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
         return True
     except Exception as e:
@@ -875,7 +887,7 @@ async def send_link_log(client, user_id, first_name, url, is_folder,
                 LINK_LOG_ID,
                 "\n".join(lines),
                 parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
                 reply_markup=reply_markup,
             ),
             "sending the link log",
@@ -892,7 +904,7 @@ async def send_long_html(client, chat_id, text, chunk_size=3800):
         if length + len(line) + 1 > chunk_size and chunk:
             await client.send_message(
                 chat_id, "\n".join(chunk), parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
             chunk = []
             length = 0
@@ -901,7 +913,7 @@ async def send_long_html(client, chat_id, text, chunk_size=3800):
     if chunk:
         await client.send_message(
             chat_id, "\n".join(chunk), parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
 
 
@@ -3501,7 +3513,7 @@ async def send_broadcast_preview(client, session):
                 reply_markup=broadcast_buttons_from_rows(
                     session.get("buttons") or []
                 ),
-                disable_web_page_preview=True,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
         session["preview_message"] = preview
         return True, None
@@ -4067,7 +4079,7 @@ async def send_broadcast_log_summary(client, token, data):
                 LINK_LOG_ID,
                 text,
                 parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
                 reply_markup=keyboard,
             ),
             "sending the broadcast summary log",
@@ -4108,7 +4120,7 @@ async def render_broadcast_log_view(client, callback_query, token, data, view):
                     candidate,
                     chunks[0],
                     parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=True,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
                     reply_markup=keyboard,
                 ),
                 "editing the broadcast summary log",
@@ -4131,7 +4143,7 @@ async def render_broadcast_log_view(client, callback_query, token, data, view):
                 LINK_LOG_ID,
                 chunks[0],
                 parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
                 reply_markup=keyboard,
             ),
             "sending the broadcast summary log",
@@ -4148,7 +4160,7 @@ async def render_broadcast_log_view(client, callback_query, token, data, view):
                     LINK_LOG_ID,
                     chunk,
                     parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=True,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
                     reply_markup=keyboard,
                 ),
                 "sending broadcast log details",
@@ -4218,7 +4230,7 @@ async def broadcast_worker(client, token):
                 text,
                 parse_mode=parse_mode,
                 reply_markup=keyboard,
-                disable_web_page_preview=True,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
         try:
             await telegram_call_with_flood_retry(
@@ -4962,7 +4974,7 @@ async def subscribe_command(client: Client, message: Message):
         PLANS_CAPTION,
         reply_markup=build_upgrade_keyboard(),
         parse_mode=None,
-        disable_web_page_preview=True,
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
 
@@ -5009,7 +5021,7 @@ async def plans_callback(client: Client, callback_query):
             chat_id, PLANS_CAPTION,
             reply_markup=build_upgrade_keyboard(),
             parse_mode=None,
-            disable_web_page_preview=True,
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
         return
 
@@ -7577,7 +7589,15 @@ def home():
     return render_template("index.html")
 
 def run_flask():
-    flask_app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    port = int(os.environ.get("PORT", 5000))
+    try:
+        from waitress import serve
+        logging.getLogger("waitress").setLevel(logging.WARNING)
+        logger.info(f"Status page listening on http://0.0.0.0:{port} (waitress)")
+        serve(flask_app, host="0.0.0.0", port=port, _quiet=True)
+    except ImportError:
+        logger.warning("waitress is not installed; using Flask's dev server")
+        flask_app.run(host="0.0.0.0", port=port)
 
 def keep_alive():
     Thread(target=run_flask).start()

@@ -6,4 +6,5 @@ python-dotenv
 pytz
 tgcrypto
 flask
+waitress
 pymongo
