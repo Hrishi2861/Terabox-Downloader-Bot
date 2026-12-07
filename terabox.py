@@ -5642,20 +5642,75 @@ def is_image_file(path):
     return os.path.splitext(path)[1].lower() in IMAGE_EXTENSIONS
 
 
+# The download API retries transient TeraBox challenges itself. This is a small
+# safety net for quick failures (API restart, brief network blip): retry only
+# when the failure is transient and the previous call failed fast, so we never
+# stack another long wait on top of the API's own retry budget.
+PREFLIGHT_RETRY_DELAYS = (5, 15)
+PREFLIGHT_RETRY_MAX_API_SECONDS = 45
+
+
+def _is_retryable_preflight(info):
+    if not isinstance(info, dict):
+        return False
+    if info.get("retryable") is True:
+        return True
+    message = str(info.get("message") or "").lower()
+    return any(
+        hint in message
+        for hint in (
+            "verification right now",
+            "temporarily",
+            "try again",
+            "too many request",
+            "timed out",
+            "timeout",
+            "connection reset",
+            "empty reply",
+        )
+    )
+
+
 def fetch_link_info(url):
     """Ask the download API whether a Terabox link is a file or a folder."""
-    try:
-        resp = requests.get(
-            f"{DOWNLOAD_API}/api", params={"url": url}, timeout=300
+    last_info = None
+    for attempt in range(len(PREFLIGHT_RETRY_DELAYS) + 1):
+        started = time.monotonic()
+        try:
+            resp = requests.get(
+                f"{DOWNLOAD_API}/api", params={"url": url}, timeout=300
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                data = {
+                    "status": "error",
+                    "message": "Invalid response from download API.",
+                }
+            info = data
+        except Exception as e:
+            logger.error(f"Link preflight failed for {url}: {e}")
+            info = {"status": "error", "message": str(e)}
+
+        last_info = info
+        if info.get("status") == "success":
+            return info
+        if attempt >= len(PREFLIGHT_RETRY_DELAYS):
+            return info
+        if not _is_retryable_preflight(info):
+            return info
+        # The API already spent a long time retrying; do not multiply the wait.
+        if time.monotonic() - started > PREFLIGHT_RETRY_MAX_API_SECONDS:
+            return info
+
+        delay = PREFLIGHT_RETRY_DELAYS[attempt]
+        logger.info(
+            f"Transient preflight failure for {url}; retrying in {delay}s "
+            f"({attempt + 1}/{len(PREFLIGHT_RETRY_DELAYS)})"
         )
-        resp.raise_for_status()
-        data = resp.json()
-        if not isinstance(data, dict):
-            return {"status": "error", "message": "Invalid response from download API."}
-        return data
-    except Exception as e:
-        logger.error(f"Link preflight failed for {url}: {e}")
-        return {"status": "error", "message": str(e)}
+        time.sleep(delay)
+
+    return last_info or {"status": "error", "message": "Preflight failed."}
 
 
 def safe_relative_parts(name, fallback="file"):
