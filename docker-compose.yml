@@ -1,5 +1,3 @@
-version: "3.3"
-
 services:
   app:
     container_name: jet-terabox
@@ -10,4 +8,22 @@ services:
     restart: on-failure
     ports:
       - "83:83"
-      - "8383:8383"
+      - "127.0.0.1:8383:8383"
+    volumes:
+      - /root/Tera-Links-Grab/data/thumbs:/app/miniapp_data/thumbs:ro
+      - ./templates:/app/templates:ro
+    environment:
+      PORT: "8383"
+
+  # Permanent HTTPS entry point (Cloudflare named tunnel). Ingress/hostname
+  # is configured in the Cloudflare Zero Trust dashboard.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: jet-terabox-tunnel
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    restart: unless-stopped
+    network_mode: "service:app"
+    depends_on:
+      - app

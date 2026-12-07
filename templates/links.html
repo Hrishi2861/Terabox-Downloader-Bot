@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="robots" content="noindex, nofollow, noarchive">
+    <meta name="theme-color" content="#080b12">
+    <title>🚀 Jet Terabox Library</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        :root {
+            --bg: #080b12;
+            --panel: #111725;
+            --panel-2: #182033;
+            --text: #e9edf5;
+            --muted: #8b94a7;
+            --accent: #3d8bfd;
+            --line: #222b3d;
+            --radius: 16px;
+        }
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            min-height: 100vh;
+            padding-bottom: env(safe-area-inset-bottom);
+            background:
+                radial-gradient(900px 500px at 12% -8%, rgba(61, 139, 253, .12), transparent 60%),
+                radial-gradient(800px 500px at 92% 4%, rgba(124, 92, 255, .10), transparent 60%),
+                var(--bg);
+        }
+        .top {
+            position: sticky; top: 0; z-index: 20;
+            backdrop-filter: blur(16px);
+            background: rgba(8, 11, 18, .82);
+            border-bottom: 1px solid var(--line);
+            padding: 12px 16px;
+        }
+        .bar { display: flex; align-items: center; gap: 12px; max-width: 1380px; margin: 0 auto; }
+        .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+        .logo {
+            width: 36px; height: 36px; border-radius: 11px; flex: 0 0 auto;
+            background: linear-gradient(135deg, var(--accent), #7c5cff);
+            display: grid; place-items: center; font-size: 18px;
+            box-shadow: 0 8px 24px rgba(61, 139, 253, .28);
+        }
+        .brand h1 {
+            font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .brand p { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+        .spacer { flex: 1; }
+        .btn {
+            border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+            border-radius: 999px; padding: 9px 14px; font-size: 13px; font-weight: 600;
+            cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+            gap: 7px; transition: transform .12s ease, background .12s ease, opacity .12s ease;
+            text-decoration: none; white-space: nowrap;
+        }
+        .btn:active { transform: scale(.97); }
+        .btn:disabled { opacity: .55; cursor: default; }
+        .btn.primary { background: linear-gradient(135deg, var(--accent), #5b7cfa); border-color: transparent; }
+        .main { max-width: 1380px; margin: 0 auto; padding: 20px 16px 40px; }
+        .intro {
+            display: flex; align-items: flex-end; justify-content: space-between;
+            gap: 14px; margin: 4px 0 16px;
+        }
+        .intro h2 { margin: 0; font-size: 19px; font-weight: 650; }
+        .intro p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+        .grid {
+            display: grid; gap: 14px;
+            grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+        }
+        .card {
+            background: var(--panel); border: 1px solid var(--line);
+            border-radius: var(--radius); overflow: hidden;
+            display: flex; flex-direction: column;
+            animation: rise .34s ease both;
+            transition: transform .16s ease, border-color .16s ease;
+        }
+        .card:hover { transform: translateY(-3px); border-color: #2d3a55; }
+        @keyframes rise { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+        .thumb { position: relative; aspect-ratio: 3 / 4; background: var(--panel-2); overflow: hidden; }
+        .thumb img {
+            width: 100%; height: 100%; object-fit: cover; display: block;
+            transition: transform .4s ease;
+        }
+        .card:hover .thumb img { transform: scale(1.04); }
+        .body { padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+        .link {
+            font-size: 11.5px; line-height: 1.5; color: #9fb4d6; text-decoration: none;
+            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+            overflow: hidden; word-break: break-all; min-height: 2.9em;
+        }
+        .link:hover { color: #cfe0ff; text-decoration: underline; }
+        .actions { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+        .actions .btn {
+            width: 100%; padding: 8px 6px;
+            font-size: 12px; border-radius: 10px;
+            overflow: hidden; text-overflow: ellipsis;
+        }
+        .actions .copy { background: rgba(61, 139, 253, .13); border-color: rgba(61, 139, 253, .34); color: #a8c8ff; }
+        .actions .send { background: rgba(34, 197, 94, .12); border-color: rgba(34, 197, 94, .32); color: #86efac; }
+        .empty { text-align: center; color: var(--muted); padding: 70px 20px; font-size: 14px; }
+        .pager {
+            display: flex; align-items: center; justify-content: center;
+            gap: 12px; margin: 26px auto 6px; flex-wrap: wrap; max-width: 520px;
+        }
+        .pager .btn { min-width: 128px; padding: 10px 18px; }
+        .foot {
+            margin-top: 20px; text-align: center; color: var(--muted);
+            font-size: 11.5px; line-height: 1.7;
+        }
+        .foot a { color: #a8c8ff; text-decoration: none; }
+        .progress {
+            position: fixed; top: 0; left: 0; z-index: 60; height: 3px; width: 0;
+            background: linear-gradient(90deg, var(--accent), #7c5cff);
+            opacity: 0; transition: opacity .2s ease;
+            box-shadow: 0 0 12px rgba(61, 139, 253, .7);
+        }
+        body.refreshing .progress { opacity: 1; animation: slide 1.1s ease-in-out infinite; }
+        @keyframes slide {
+            0% { width: 0; margin-left: 0; }
+            55% { width: 65%; margin-left: 0; }
+            100% { width: 40%; margin-left: 100%; }
+        }
+        .spin { display: inline-block; animation: spin .8s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .skeleton { pointer-events: none; }
+        .sk {
+            background: linear-gradient(90deg, #151c2b 25%, #1e2740 37%, #151c2b 63%);
+            background-size: 400% 100%;
+            animation: shimmer 1.5s ease infinite;
+        }
+        .sk.thumb-sk { aspect-ratio: 3 / 4; }
+        .sk.line { height: 10px; border-radius: 5px; margin: 0 12px; }
+        .sk.line:first-child { margin-top: 14px; }
+        .sk.line + .sk.line { margin-top: 8px; }
+        .w70 { width: 70%; } .w55 { width: 55%; }
+        @keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+        .toast {
+            position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px);
+            background: #1d2637; border: 1px solid #2c3850; color: #e9edf5;
+            padding: 10px 18px; border-radius: 999px; font-size: 13px; font-weight: 600;
+            opacity: 0; pointer-events: none; transition: all .2s ease; z-index: 50;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, .45); max-width: calc(100vw - 32px);
+        }
+        .toast.show { opacity: 1; transform: translate(-50%, 0); }
+        .gate { display: grid; place-items: center; padding: 60px 16px; }
+        .gate[hidden] { display: none; }
+        .gate-card {
+            width: 100%; max-width: 400px; text-align: center;
+            background: var(--panel); border: 1px solid var(--line);
+            border-radius: 18px; padding: 30px 24px;
+            box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+        }
+        .gate-icon { font-size: 42px; line-height: 1; margin-bottom: 12px; }
+        .gate-card h2 { margin: 0 0 8px; font-size: 20px; font-weight: 650; }
+        .gate-card p { margin: 0 0 20px; color: var(--muted); font-size: 13.5px; line-height: 1.6; }
+        body.gate-on .intro, body.gate-on #grid, body.gate-on #empty,
+        body.gate-on .pager, body.gate-on .foot, body.gate-on #refresh { display: none; }
+        @media (max-width: 720px) {
+            .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+            .main { padding: 16px 12px 34px; }
+            .intro { align-items: center; }
+            .intro h2 { font-size: 17px; }
+            .body { padding: 9px 10px 10px; }
+            .actions .btn { font-size: 11.5px; padding: 7px 5px; }
+            .brand h1 { font-size: 14px; }
+            .pager .btn { flex: 1; min-width: 0; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            * { animation: none !important; transition: none !important; }
+        }
+    </style>
+</head>
+<body>
+<div class="progress"></div>
+<header class="top">
+    <div class="bar">
+        <div class="brand">
+            <div class="logo">📦</div>
+            <div>
+                <h1>🚀 Jet Terabox Library</h1>
+                <p id="meta">Loading links…</p>
+            </div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn primary" id="refresh" type="button" disabled>
+            <span id="refresh-icon">↻</span> Refresh
+        </button>
+    </div>
+</header>
+
+<main class="main">
+    <section class="gate" id="gate" hidden>
+        <div class="gate-card">
+            <div class="gate-icon">🔐</div>
+            <h2>Telegram only</h2>
+            <p id="gate-message">This library opens inside the Telegram bot.</p>
+            <a class="btn primary" href="https://t.me/{{ bot_username }}?start=links" target="_blank" rel="noopener">Open in Telegram</a>
+        </div>
+    </section>
+
+    <div class="intro">
+        <div>
+            <h2>Fresh picks</h2>
+            <p id="subtitle">A fresh set of links every 30 minutes.</p>
+        </div>
+    </div>
+
+    <section class="grid" id="grid" aria-label="Terabox links"></section>
+    <div id="empty" class="empty" hidden>No links available right now.</div>
+
+    <nav class="pager" aria-label="Browse more links">
+        <button class="btn" id="prev" type="button" disabled>← Previous</button>
+        <button class="btn primary" id="next" type="button" disabled>Next →</button>
+    </nav>
+
+    <footer class="foot">
+        Refreshes automatically every 30 minutes.<br>
+        Need access? Contact <a href="https://t.me/rtx5069">@rtx5069</a>.
+    </footer>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite">Link copied</div>
+
+<script>
+(function () {
+    const PAGE_SIZE = 20;
+    const REFRESH_MS = 30 * 60 * 1000;
+    const RETRY_MS = 60 * 1000;
+
+    const grid = document.getElementById('grid');
+    const empty = document.getElementById('empty');
+    const meta = document.getElementById('meta');
+    const refreshBtn = document.getElementById('refresh');
+    const refreshIcon = document.getElementById('refresh-icon');
+    const prevBtn = document.getElementById('prev');
+    const nextBtn = document.getElementById('next');
+    const toast = document.getElementById('toast');
+    const gate = document.getElementById('gate');
+    const gateMessage = document.getElementById('gate-message');
+    const bot = {{ bot_username | tojson }};
+
+    let pages = [];
+    let pageIndex = -1;
+    let nextCursor = null;
+    let feedDone = false;
+    let start = Math.random();
+    let loading = false;
+    let authed = false;
+    let miniAppToken = '';
+    let deadline = Date.now() + REFRESH_MS;
+    let toastTimer = null;
+
+    function placeholder() {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="640">' +
+            '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+            '<stop offset="0" stop-color="#1b2436"/><stop offset="1" stop-color="#2a3650"/>' +
+            '</linearGradient></defs><rect width="480" height="640" fill="url(#g)"/>' +
+            '<text x="50%" y="48%" fill="#7d8aa3" font-family="sans-serif" font-size="34" text-anchor="middle">TeraBox</text>' +
+            '<text x="50%" y="55%" fill="#5d6980" font-family="sans-serif" font-size="20" text-anchor="middle">preview unavailable</text></svg>';
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }
+
+    function skeletonCard() {
+        const el = document.createElement('article');
+        el.className = 'card skeleton';
+        el.innerHTML =
+            '<div class="sk thumb-sk"></div>' +
+            '<div class="body">' +
+            '<div class="sk line w70"></div>' +
+            '<div class="sk line w55"></div>' +
+            '</div>';
+        return el;
+    }
+
+    function renderSkeletons() {
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < PAGE_SIZE; i++) frag.appendChild(skeletonCard());
+        grid.replaceChildren(frag);
+        empty.hidden = true;
+    }
+
+    function card(item, index) {
+        const el = document.createElement('article');
+        el.className = 'card';
+        el.style.animationDelay = (index * 18) + 'ms';
+
+        const thumb = document.createElement('div');
+        thumb.className = 'thumb';
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.alt = 'Terabox preview';
+        const thumbUrl = item.thumb ? '/thumbs/' + encodeURIComponent(item.thumb) : '';
+        img.src = thumbUrl
+            ? thumbUrl + (miniAppToken ? '?t=' + encodeURIComponent(miniAppToken) : '')
+            : placeholder();
+        img.onerror = function () { this.onerror = null; this.src = placeholder(); };
+        thumb.appendChild(img);
+
+        const body = document.createElement('div');
+        body.className = 'body';
+
+        const link = document.createElement('a');
+        link.className = 'link';
+        link.href = item.url || '#';
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = item.url || 'Terabox link';
+        link.title = item.url || '';
+        body.appendChild(link);
+
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+
+        const copy = document.createElement('button');
+        copy.className = 'btn copy';
+        copy.type = 'button';
+        copy.textContent = '📋 Copy';
+        copy.addEventListener('click', function () { copyLink(item.url, copy); });
+        actions.appendChild(copy);
+
+        const send = document.createElement('a');
+        send.className = 'btn send';
+        send.href = 'https://t.me/' + encodeURIComponent(bot) + '?start=lnk_' + encodeURIComponent(item.token);
+        send.target = '_blank';
+        send.rel = 'noopener';
+        send.textContent = '➤ Send to bot';
+        actions.appendChild(send);
+
+        body.appendChild(actions);
+        el.appendChild(thumb);
+        el.appendChild(body);
+        return el;
+    }
+
+    function copyLink(url, button) {
+        if (!url) { showToast('No link to copy'); return; }
+        const done = function () {
+            showToast('Link copied');
+            if (button) {
+                const old = button.textContent;
+                button.textContent = '✓ Copied';
+                setTimeout(function () { button.textContent = old; }, 1400);
+            }
+        };
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(url).then(done).catch(function () { legacyCopy(url, done); });
+        } else {
+            legacyCopy(url, done);
+        }
+    }
+
+    function legacyCopy(url, done) {
+        const area = document.createElement('textarea');
+        area.value = url;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        try { document.execCommand('copy'); done(); } catch (e) { showToast('Copy failed'); }
+        document.body.removeChild(area);
+    }
+
+    function showToast(text) {
+        toast.textContent = text;
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 1700);
+    }
+
+    function updatePager() {
+        const atLastCached = pageIndex >= pages.length - 1;
+        prevBtn.disabled = loading || pageIndex <= 0;
+        nextBtn.disabled = loading || (atLastCached && !nextCursor);
+    }
+
+    function renderPage() {
+        const items = pages[pageIndex] || [];
+        const frag = document.createDocumentFragment();
+        items.forEach(function (item, index) { frag.appendChild(card(item, index)); });
+        grid.replaceChildren(frag);
+        empty.hidden = items.length > 0;
+        meta.textContent = 'Terabox links with previews';
+        updatePager();
+    }
+
+    function scrollTop() {
+        try { window.scrollTo({ top: 0, behavior: 'smooth' }); }
+        catch (e) { window.scrollTo(0, 0); }
+    }
+
+    async function fetchPage() {
+        if (loading) return;
+        if (feedDone && !nextCursor) return;
+        loading = true;
+        document.body.classList.add('refreshing');
+        refreshBtn.disabled = true;
+        refreshIcon.classList.add('spin');
+        updatePager();
+        const restoreIndex = pageIndex;
+        renderSkeletons();
+        scrollTop();
+
+        try {
+            const params = new URLSearchParams({
+                limit: String(PAGE_SIZE),
+                start: String(start)
+            });
+            if (nextCursor) {
+                params.set('after', String(nextCursor.after));
+                if (nextCursor.wrapped) params.set('wrapped', '1');
+                if (nextCursor.phase) params.set('phase', nextCursor.phase);
+            }
+            const headers = { 'Accept': 'application/json' };
+            if (miniAppToken) headers['X-Mini-App-Token'] = miniAppToken;
+            const response = await fetch('/api/feed?' + params.toString(), {
+                headers: headers,
+                cache: 'no-store'
+            });
+            if (response.status === 401) {
+                let alreadyTried = false;
+                try { alreadyTried = sessionStorage.getItem('miniapp_retry') === '1'; } catch (e) {}
+                if (alreadyTried) {
+                    try { sessionStorage.removeItem('miniapp_retry'); } catch (e) {}
+                    showGate('Your Telegram session expired. Reopen the library from the bot.');
+                    return;
+                }
+                try { sessionStorage.setItem('miniapp_retry', '1'); } catch (e) {}
+                window.location.reload();
+                return;
+            }
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const data = await response.json();
+            try { sessionStorage.removeItem('miniapp_retry'); } catch (e) {}
+            const items = data.items || [];
+            pages.push(items);
+            pageIndex = pages.length - 1;
+            nextCursor = data.next || null;
+            feedDone = !data.next;
+            renderPage();
+        } catch (error) {
+            if (restoreIndex >= 0 && pages[restoreIndex]) {
+                pageIndex = restoreIndex;
+                renderPage();
+            } else {
+                grid.replaceChildren();
+                empty.hidden = false;
+            }
+            showToast('Could not load links');
+            deadline = Date.now() + RETRY_MS;
+        } finally {
+            loading = false;
+            document.body.classList.remove('refreshing');
+            refreshBtn.disabled = false;
+            refreshIcon.classList.remove('spin');
+            updatePager();
+        }
+    }
+
+    function resetFeed() {
+        if (loading) return;
+        pages = [];
+        pageIndex = -1;
+        nextCursor = null;
+        feedDone = false;
+        start = Math.random();
+        deadline = Date.now() + REFRESH_MS;
+        fetchPage();
+    }
+
+    function nextPage() {
+        if (loading) return;
+        if (pageIndex + 1 < pages.length) {
+            pageIndex++;
+            renderPage();
+            scrollTop();
+            return;
+        }
+        if (!nextCursor) return;
+        fetchPage();
+    }
+
+    function prevPage() {
+        if (loading || pageIndex <= 0) return;
+        pageIndex--;
+        renderPage();
+        scrollTop();
+    }
+
+    function tick() {
+        if (authed && !loading && Date.now() >= deadline) resetFeed();
+    }
+
+    prevBtn.addEventListener('click', prevPage);
+    nextBtn.addEventListener('click', nextPage);
+    refreshBtn.addEventListener('click', resetFeed);
+    document.addEventListener('visibilitychange', function () {
+        if (authed && !document.hidden && !loading && Date.now() >= deadline) resetFeed();
+    });
+
+    function getInitData() {
+        try {
+            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) {
+                return window.Telegram.WebApp.initData;
+            }
+        } catch (e) {}
+        try {
+            return new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') || '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    async function authenticate(initData) {
+        try {
+            const response = await fetch('/api/auth', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ init_data: initData || '' }),
+                cache: 'no-store'
+            });
+            if (!response.ok) return false;
+            const data = await response.json().catch(function () { return {}; });
+            if (data.ok === false) return false;
+            if (data.token) {
+                miniAppToken = data.token;
+                try { sessionStorage.setItem('miniapp_token', data.token); } catch (e) {}
+            }
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function showGate(message) {
+        if (gateMessage && message) gateMessage.textContent = message;
+        gate.hidden = false;
+        document.body.classList.add('gate-on');
+        meta.textContent = 'Telegram only';
+        refreshBtn.disabled = true;
+        prevBtn.disabled = true;
+        nextBtn.disabled = true;
+        try {
+            sessionStorage.removeItem('miniapp_token');
+            sessionStorage.removeItem('miniapp_retry');
+        } catch (e) {}
+    }
+
+    if (window.Telegram && window.Telegram.WebApp) {
+        try {
+            window.Telegram.WebApp.ready();
+            window.Telegram.WebApp.expand();
+        } catch (e) {}
+    }
+
+    try {
+        const stored = sessionStorage.getItem('miniapp_token');
+        if (stored) miniAppToken = stored;
+    } catch (e) {}
+
+    setInterval(tick, 1000);
+    authenticate(getInitData()).then(function (ok) {
+        if (!ok && !miniAppToken) {
+            showGate('This library opens only inside the Telegram bot. Tap “Open in Telegram” below.');
+            return;
+        }
+        authed = true;
+        resetFeed();
+    });
+})();
+</script>
+</body>
+</html>

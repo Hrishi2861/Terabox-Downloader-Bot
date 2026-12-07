@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="robots" content="noindex, nofollow, noarchive">
+    <meta name="theme-color" content="#0b0e14">
+    <title>Private Library</title>
+    <style>
+        :root {
+            --bg: #0b0e14;
+            --panel: #131824;
+            --panel-2: #1a2130;
+            --text: #e9edf5;
+            --muted: #8b94a7;
+            --accent: #3d8bfd;
+            --line: #232b3b;
+        }
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            display: grid; place-items: center; padding: 24px;
+        }
+        .card {
+            width: 100%; max-width: 380px; background: var(--panel);
+            border: 1px solid var(--line); border-radius: 18px;
+            padding: 28px 24px; text-align: center;
+            box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+        }
+        .lock {
+            width: 52px; height: 52px; margin: 0 auto 16px;
+            border-radius: 14px; display: grid; place-items: center;
+            font-size: 24px; background: linear-gradient(135deg, #3d8bfd, #7c5cff);
+        }
+        h1 { font-size: 19px; margin: 0 0 6px; font-weight: 650; }
+        p { margin: 0 0 20px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+        form { display: flex; flex-direction: column; gap: 10px; }
+        input {
+            width: 100%; padding: 12px 14px; border-radius: 11px;
+            border: 1px solid var(--line); background: var(--panel-2);
+            color: var(--text); font-size: 15px; outline: none;
+        }
+        input:focus { border-color: rgba(61, 139, 253, .6); }
+        button {
+            width: 100%; padding: 12px 14px; border: 0; border-radius: 11px;
+            background: linear-gradient(135deg, var(--accent), #5b7cfa);
+            color: #fff; font-size: 14px; font-weight: 650; cursor: pointer;
+        }
+        button:active { transform: scale(.98); }
+        .error {
+            margin: 0 0 14px; padding: 9px 12px; border-radius: 9px;
+            background: rgba(239, 68, 68, .12); border: 1px solid rgba(239, 68, 68, .3);
+            color: #fca5a5; font-size: 12.5px;
+        }
+        .foot { margin-top: 18px; font-size: 11.5px; color: var(--muted); }
+        .foot a { color: #a8c8ff; text-decoration: none; }
+    </style>
+</head>
+<body>
+    <main class="card">
+        <div class="lock">🔒</div>
+        <h1>Private Library</h1>
+        <p>Enter the access key to browse the Terabox library.</p>
+        {% if error %}<div class="error">Wrong access key. Try again.</div>{% endif %}
+        <form method="post" action="/unlock" autocomplete="off">
+            <input type="password" name="key" placeholder="Access key" aria-label="Access key" autofocus required>
+            <button type="submit">Unlock</button>
+        </form>
+        <div class="foot">Need access? Contact <a href="https://t.me/rtx5069">@rtx5069</a>.</div>
+    </main>
+</body>
+</html>

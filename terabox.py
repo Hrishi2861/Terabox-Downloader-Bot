@@ -17,7 +17,7 @@ import math
 from pyrogram import Client, filters, idle, StopPropagation, StopTransmission
 from pyrogram.types import (
     Message, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto,
-    LinkPreviewOptions,
+    LinkPreviewOptions, WebAppInfo,
 )
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode, ButtonStyle
 from pyrogram.errors import (
@@ -32,16 +32,22 @@ import urllib.parse
 from urllib.parse import urlparse
 import json
 import io
+import random
 import requests
 import re
 import secrets
 import glob
+import hashlib
+import hmac
 import shutil
 import subprocess
 import zipfile
 from collections import deque
 from html import escape
-from flask import Flask, render_template
+from flask import (
+    Flask, jsonify, make_response, redirect, render_template, request,
+    send_from_directory, session, url_for,
+)
 from threading import Thread
 from translations import TRANSLATIONS, LANGUAGES, LANGUAGE_CODES
 from upload_pool import install_upload_pool
@@ -1718,9 +1724,53 @@ async def periodic_reindex():
         await asyncio.sleep(86400)
         await index_new_videos()
 
+@app.on_message(filters.command("links") & filters.private)
+async def links_command(client: Client, message: Message):
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "🚀 Open Library",
+            web_app=WebAppInfo(url=MINIAPP_URL),
+            style=ButtonStyle.PRIMARY,
+        )
+    ]])
+    await message.reply_text(
+        "📚 <b>Jet Terabox Library</b>\n"
+        "Browse the latest Terabox links.",
+        reply_markup=keyboard,
+    )
+
+
 @app.on_message(filters.command("start"))
 async def start_command(client: Client, message: Message):
     uid = message.from_user.id
+    if (
+        message.chat.type == ChatType.PRIVATE
+        and len(message.command) > 1
+        and message.command[1].startswith("lnk_")
+    ):
+        token = message.command[1][4:].strip()
+        link_doc = None
+        if db is not None and token:
+            try:
+                link_doc = db["channel_links"].find_one(
+                    {"_id": token, "active": True},
+                    {"url": 1},
+                )
+            except Exception as e:
+                logger.warning(f"Mini app deep link lookup failed: {e}")
+        if not link_doc or not link_doc.get("url"):
+            await message.reply_text("❌ This link is no longer available.")
+            return
+        message.text = link_doc["url"]
+        await handle_message(client, message)
+        return
+    if (
+        message.chat.type == ChatType.PRIVATE
+        and len(message.command) > 1
+        and message.command[1] == "links"
+    ):
+        await links_command(client, message)
+        return
     join_button = InlineKeyboardButton(
         t(uid, "btn_join"),
         url="https://t.me/jetmirror",
@@ -1742,7 +1792,13 @@ async def start_command(client: Client, message: Message):
         callback_data="plans:menu",
         style=ButtonStyle.PRIMARY
     )
+    library_button = InlineKeyboardButton(
+        "🚀 Library",
+        web_app=WebAppInfo(url=MINIAPP_URL),
+        style=ButtonStyle.SUCCESS
+    )
     reply_markup = InlineKeyboardMarkup([
+        [library_button],
         [join_button, developer_button],
         [repo69],
         [plans_button],
@@ -7582,11 +7638,495 @@ async def handle_message(client: Client, message: Message):
     except Exception as e:
         logger.error(f"Cleanup error: {e}")
 
+MINIAPP_THUMBS_DIR = os.environ.get("MINIAPP_THUMBS_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "miniapp_data", "thumbs"
+)
+MINIAPP_BOT_USERNAME = (os.environ.get("BOT_USERNAME") or "jetterabot").lstrip("@")
+MINIAPP_URL = (
+    os.environ.get("MINIAPP_URL") or "https://links.jet-mirror.in/?v=2"
+).rstrip("/")
+MINIAPP_ACCESS_KEY = (os.environ.get("MINIAPP_ACCESS_KEY") or "").strip()
+MINIAPP_REQUIRE_TELEGRAM = (
+    os.environ.get("MINIAPP_REQUIRE_TELEGRAM") or "1"
+).strip().lower() in {"1", "true", "yes"}
+MINIAPP_COOKIE_SECURE = (
+    os.environ.get("MINIAPP_COOKIE_SECURE") or "0"
+).strip().lower() in {"1", "true", "yes"}
+MINIAPP_IST = timezone(timedelta(hours=5, minutes=30))
+_miniapp_total_cache = {"value": 0, "at": 0.0}
+
+
+def _miniapp_filter():
+    return {
+        "active": True,
+        "status": {"$in": ["ok", "new"]},
+        "random_key": {"$exists": True},
+    }
+
+
+def _miniapp_total(coll):
+    now = time.time()
+    if now - _miniapp_total_cache["at"] > 120:
+        try:
+            _miniapp_total_cache["value"] = coll.count_documents(_miniapp_filter())
+            _miniapp_total_cache["at"] = now
+        except Exception as e:
+            logger.warning(f"Mini app count failed: {e}")
+    return _miniapp_total_cache["value"]
+
+
+def _miniapp_sample_docs(limit):
+    """Random batch for the single-page feed.
+
+    Links that already have a thumbnail are preferred so the page stays
+    presentable while the thumbnail worker is still filling the queue; the
+    remainder is filled from the rest of the active links.
+    """
+    coll = db["channel_links"]
+    base = _miniapp_filter()
+    docs = list(coll.aggregate([
+        {"$match": {**base, "thumb_file": {"$ne": None}}},
+        {"$sample": {"size": limit}},
+    ]))
+    seen = {doc["_id"] for doc in docs}
+    missing = limit - len(docs)
+    if missing > 0:
+        match = dict(base)
+        if seen:
+            match["_id"] = {"$nin": list(seen)}
+        docs.extend(coll.aggregate([
+            {"$match": match},
+            {"$sample": {"size": missing}},
+        ]))
+    return docs
+
+
+def _miniapp_item(doc):
+    title = (doc.get("display_title") or doc.get("title") or "Terabox link").strip()
+    size = doc.get("size")
+    size_bytes = int(doc.get("size_bytes") or 0)
+    if doc.get("isdir"):
+        size_text = "Folder"
+    elif size and str(size).strip().lower() != "directory":
+        size_text = str(size)
+    elif size_bytes >= 1024 ** 3:
+        size_text = f"{size_bytes / (1024 ** 3):.2f} GB"
+    elif size_bytes:
+        size_text = f"{size_bytes / (1024 ** 2):.1f} MB"
+    else:
+        size_text = ""
+    date = doc.get("message_date") or doc.get("first_message_date")
+    if isinstance(date, datetime) and date.tzinfo is None:
+        date = date.replace(tzinfo=timezone.utc)
+    date_text = (
+        date.astimezone(MINIAPP_IST).strftime("%d %b %Y")
+        if isinstance(date, datetime) else ""
+    )
+    host = (doc.get("host") or "").strip()
+    return {
+        "token": str(doc.get("_id")),
+        "url": doc.get("url"),
+        "title": title,
+        "host": host,
+        "size": size_text,
+        "date": date_text,
+        "files": int(doc.get("file_count") or 1),
+        "thumb": doc.get("thumb_file"),
+    }
+
+
+def _validate_telegram_init_data(init_data):
+    """Validate Telegram WebApp initData against the bot token.
+
+    Returns the Telegram user dict on success, otherwise None.
+    """
+    if not init_data or not BOT_TOKEN:
+        return None
+    try:
+        pairs = urllib.parse.parse_qs(init_data, keep_blank_values=True)
+        received = (pairs.pop("hash", None) or [""])[0]
+        if not received:
+            return None
+        data_check = "\n".join(
+            f"{key}={values[0]}" for key, values in sorted(pairs.items())
+        )
+        secret = hmac.new(
+            b"WebAppData", BOT_TOKEN.encode("utf-8"), hashlib.sha256
+        ).digest()
+        computed = hmac.new(
+            secret, data_check.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(computed, received):
+            return None
+        auth_date = int((pairs.get("auth_date", ["0"]) or ["0"])[0])
+        if auth_date <= 0 or time.time() - auth_date > 86400:
+            return None
+        user = json.loads((pairs.get("user", ["null"]) or ["null"])[0])
+        if not isinstance(user, dict) or not user.get("id"):
+            return None
+        return user
+    except Exception:
+        return None
+
+
+def _issue_miniapp_token(user_id):
+    """Short-lived bearer token for the mini app (no cookie dependency)."""
+    expires = int(time.time()) + 86400
+    payload = f"v1.{int(user_id)}.{expires}"
+    secret = str(flask_app.secret_key).encode("utf-8")
+    signature = hmac.new(
+        secret, payload.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def _verify_miniapp_token(token):
+    try:
+        version, user_id, expires, signature = str(token or "").split(".", 3)
+        if version != "v1":
+            return None
+        expires = int(expires)
+        if expires < time.time():
+            return None
+        secret = str(flask_app.secret_key).encode("utf-8")
+        expected = hmac.new(
+            secret,
+            f"v1.{user_id}.{expires}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            return None
+        return int(user_id)
+    except Exception:
+        return None
+
+
+def _miniapp_authorized():
+    """True when this request may use the mini app (feed, API, thumbnails)."""
+    if MINIAPP_REQUIRE_TELEGRAM:
+        if session.get("tg_ok"):
+            return True
+        token = (
+            request.headers.get("X-Mini-App-Token")
+            or request.args.get("t")
+            or ""
+        )
+        return _verify_miniapp_token(token.strip()) is not None
+    if not MINIAPP_ACCESS_KEY:
+        return True
+    if session.get("miniapp_ok"):
+        return True
+    supplied = ""
+    if request.method == "POST":
+        supplied = (request.form.get("key") or "").strip()
+    if not supplied:
+        supplied = (request.args.get("key") or "").strip()
+    if supplied and secrets.compare_digest(supplied, MINIAPP_ACCESS_KEY):
+        session.permanent = True
+        session["miniapp_ok"] = True
+        return True
+    return False
+
+
+def _miniapp_locked(error=False):
+    return (
+        render_template("lock.html", error=error, bot_username=MINIAPP_BOT_USERNAME),
+        401,
+    )
+
+
 flask_app = Flask(__name__)
+_secret_material = MINIAPP_ACCESS_KEY or BOT_TOKEN
+flask_app.secret_key = os.environ.get("MINIAPP_SECRET_KEY") or (
+    hashlib.sha256(("miniapp:" + _secret_material).encode("utf-8")).hexdigest()
+    if _secret_material else secrets.token_hex(32)
+)
+flask_app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=MINIAPP_COOKIE_SECURE,
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+    TEMPLATES_AUTO_RELOAD=True,
+)
+if MINIAPP_REQUIRE_TELEGRAM:
+    if not BOT_TOKEN:
+        logger.warning(
+            "MINIAPP_REQUIRE_TELEGRAM is on but BOT_TOKEN is missing; "
+            "the mini app cannot authenticate Telegram users"
+        )
+    else:
+        logger.info("Mini app access: Telegram WebApp users only")
+elif not MINIAPP_ACCESS_KEY:
+    logger.warning(
+        "MINIAPP_ACCESS_KEY is not set; /links, /api/links and /thumbs are public"
+    )
+
+
+@flask_app.route('/api/auth', methods=['POST'])
+def links_auth():
+    if not MINIAPP_REQUIRE_TELEGRAM:
+        return jsonify({"ok": True, "mode": "open"})
+    payload = request.get_json(silent=True) or {}
+    init_data = payload.get("init_data") or ""
+    if not isinstance(init_data, str) or not init_data or len(init_data) > 8192:
+        return jsonify({"ok": False, "error": "missing_telegram_auth"}), 401
+    user = _validate_telegram_init_data(init_data)
+    if not user:
+        return jsonify({"ok": False, "error": "invalid_telegram_auth"}), 401
+    session.permanent = True
+    session["tg_ok"] = True
+    session["tg_user_id"] = user.get("id")
+    session["tg_name"] = user.get("first_name") or user.get("username") or ""
+    return jsonify({
+        "ok": True,
+        "token": _issue_miniapp_token(user.get("id")),
+        "user": {
+            "id": user.get("id"),
+            "first_name": user.get("first_name"),
+            "username": user.get("username"),
+        },
+    })
 
 @flask_app.route('/')
 def home():
+    return links_page()
+
+
+@flask_app.route('/status')
+def status_page():
     return render_template("index.html")
+
+
+@flask_app.route('/links')
+def links_page():
+    # In access-key mode the page itself is gated; the Telegram mode keeps the
+    # shell public and lets /api/auth upgrade the session from WebApp initData.
+    if (
+        not MINIAPP_REQUIRE_TELEGRAM
+        and MINIAPP_ACCESS_KEY
+        and not session.get("miniapp_ok")
+    ):
+        supplied = (request.args.get("key") or "").strip()
+        if supplied and secrets.compare_digest(supplied, MINIAPP_ACCESS_KEY):
+            session.permanent = True
+            session["miniapp_ok"] = True
+            return redirect(url_for("links_page"))
+        return _miniapp_locked()
+    # The page shell is public; data and thumbnails require a Telegram session.
+    response = make_response(
+        render_template("links.html", bot_username=MINIAPP_BOT_USERNAME)
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@flask_app.route('/unlock', methods=['POST'])
+def unlock():
+    if _miniapp_authorized():
+        return redirect(url_for("links_page"))
+    return _miniapp_locked(error=True)
+
+
+@flask_app.route('/api/links')
+def links_api():
+    if not _miniapp_authorized():
+        return jsonify({"error": "unauthorized"}), 401
+    if db is None:
+        return jsonify({"items": [], "next": None, "total": 0}), 503
+
+    try:
+        limit = int(request.args.get("limit", 24))
+    except (TypeError, ValueError):
+        limit = 24
+    limit = max(1, min(limit, 60))
+
+    def as_float(name, fallback):
+        try:
+            value = float(request.args.get(name, ""))
+            return value if 0.0 <= value <= 1.0 else fallback
+        except (TypeError, ValueError):
+            return fallback
+
+    start = as_float("start", random.random())
+    wrapped = request.args.get("wrapped") == "1"
+    after = as_float("after", 0.0 if wrapped else start)
+
+    query = _miniapp_filter()
+    if wrapped:
+        query["random_key"] = {"$gt": after, "$lte": start}
+    else:
+        query["random_key"] = {"$gt": after}
+
+    projection = {
+        "url": 1, "title": 1, "display_title": 1, "host": 1, "size": 1,
+        "size_bytes": 1, "isdir": 1, "file_count": 1, "message_date": 1,
+        "first_message_date": 1, "thumb_file": 1, "random_key": 1,
+    }
+    try:
+        docs = list(
+            db["channel_links"]
+            .find(query, projection)
+            .sort([("random_key", 1), ("_id", 1)])
+            .limit(limit + 1)
+        )
+    except Exception as e:
+        logger.warning(f"Mini app query failed: {e}")
+        return jsonify({"items": [], "next": None, "total": 0}), 500
+
+    more = len(docs) > limit
+    docs = docs[:limit]
+    items = [_miniapp_item(doc) for doc in docs]
+
+    next_token = None
+    if more and docs:
+        next_token = {"after": docs[-1].get("random_key"), "wrapped": wrapped}
+    elif not wrapped and docs:
+        next_token = {"after": 0.0, "wrapped": True}
+
+    return jsonify({
+        "items": items,
+        "next": next_token,
+        "total": _miniapp_total(db["channel_links"]),
+    })
+
+
+@flask_app.route('/api/page')
+def links_page_api():
+    """A single random page of links for the 30-minute auto-refreshing feed."""
+    if not _miniapp_authorized():
+        return jsonify({"error": "unauthorized"}), 401
+    if db is None:
+        return jsonify({"items": [], "total": 0}), 503
+
+    try:
+        limit = int(request.args.get("limit", 20))
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, 20))
+
+    try:
+        docs = _miniapp_sample_docs(limit)
+    except Exception as e:
+        logger.warning(f"Mini app page query failed: {e}")
+        return jsonify({"items": [], "total": 0}), 500
+
+    return jsonify({
+        "items": [_miniapp_item(doc) for doc in docs],
+        "total": _miniapp_total(db["channel_links"]),
+        "refreshed_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+
+@flask_app.route('/api/feed')
+def links_feed_api():
+    """Cursor-paginated random feed (20 per page) with next/previous.
+
+    Phase "thumb" pages only links that already have a thumbnail; once those
+    are exhausted the cursor switches to phase "rest" for links without one.
+    """
+    if not _miniapp_authorized():
+        return jsonify({"error": "unauthorized"}), 401
+    if db is None:
+        return jsonify({"items": [], "next": None, "total": 0}), 503
+
+    try:
+        limit = int(request.args.get("limit", 20))
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, 20))
+
+    def as_float(name, fallback):
+        try:
+            value = float(request.args.get(name, ""))
+            return value if 0.0 <= value <= 1.0 else fallback
+        except (TypeError, ValueError):
+            return fallback
+
+    start = as_float("start", random.random())
+    after = as_float("after", start)
+    wrapped = request.args.get("wrapped") == "1"
+    phase = request.args.get("phase") or "thumb"
+    if phase not in ("thumb", "rest"):
+        phase = "thumb"
+
+    projection = {
+        "url": 1, "title": 1, "display_title": 1, "host": 1, "size": 1,
+        "size_bytes": 1, "isdir": 1, "file_count": 1, "message_date": 1,
+        "first_message_date": 1, "thumb_file": 1, "random_key": 1,
+    }
+    coll = db["channel_links"]
+
+    base = _miniapp_filter()
+    base["thumb_file"] = {"$ne": None} if phase == "thumb" else None
+
+    def fetch(use_wrapped, cursor):
+        query = dict(base)
+        if use_wrapped:
+            query["random_key"] = {"$gt": cursor, "$lte": start}
+        else:
+            query["random_key"] = {"$gt": cursor}
+        return list(
+            coll.find(query, projection)
+            .sort([("random_key", 1), ("_id", 1)])
+            .limit(limit + 1)
+        )
+
+    try:
+        docs = fetch(wrapped, after)
+        if phase == "thumb" and not wrapped and not docs:
+            # start was almost 1.0; continue from the bottom of the ring.
+            wrapped = True
+            docs = fetch(True, 0.0)
+        if phase == "thumb" and not docs:
+            # No previews processed yet: fall back to the full collection so the
+            # first page is not empty while the thumbnail worker is pending.
+            phase = "rest"
+            wrapped = False
+            after = 0.0
+            base["thumb_file"] = None
+            docs = fetch(False, after)
+    except Exception as e:
+        logger.warning(f"Mini app feed query failed: {e}")
+        return jsonify({"items": [], "next": None, "total": 0}), 500
+
+    more = len(docs) > limit
+    docs = docs[:limit]
+    items = [_miniapp_item(doc) for doc in docs]
+
+    next_token = None
+    if more and docs:
+        next_token = {
+            "after": docs[-1].get("random_key"),
+            "wrapped": wrapped,
+            "phase": phase,
+        }
+    elif phase == "thumb" and not wrapped and docs:
+        next_token = {"after": 0.0, "wrapped": True, "phase": "thumb"}
+    elif phase == "thumb":
+        # Thumbnail pages are exhausted; continue with links that have none.
+        has_rest = coll.find_one(
+            {**_miniapp_filter(), "thumb_file": None}, {"_id": 1}
+        ) is not None
+        if has_rest:
+            next_token = {"after": 0.0, "wrapped": False, "phase": "rest"}
+
+    return jsonify({
+        "items": items,
+        "next": next_token,
+        "total": _miniapp_total(coll),
+    })
+
+
+@flask_app.route('/thumbs/<path:filename>')
+def links_thumb(filename):
+    if not _miniapp_authorized():
+        return "", 403
+    response = send_from_directory(
+        MINIAPP_THUMBS_DIR, filename, max_age=31536000, conditional=True
+    )
+    response.headers["Cache-Control"] = "private, max-age=31536000"
+    return response
+
 
 def run_flask():
     port = int(os.environ.get("PORT", 5000))
@@ -7653,6 +8193,7 @@ def setup_command_menu():
     }
     private_commands = [
         {"command": "start", "description": "Start the Bot"},
+        {"command": "links", "description": "Open the Terabox Library"},
         {"command": "ping", "description": "Ping the bot and check latency"},
         {"command": "user_settings", "description": "User Specific Settings"},
         {"command": "random", "description": "Get Random Media from Dump Channel"},
@@ -7684,6 +8225,16 @@ def setup_command_menu():
                 "scope": {"type": "chat", "chat_id": PREMIUM_INFO_ID},
             },
         )
+    _telegram_api(
+        "setChatMenuButton",
+        {
+            "menu_button": {
+                "type": "web_app",
+                "text": "📚 Library",
+                "web_app": {"url": MINIAPP_URL},
+            }
+        },
+    )
 
 
 async def run_bot():
