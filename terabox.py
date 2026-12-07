@@ -3989,6 +3989,17 @@ def broadcast_log_user_line(uid, info, error=None):
     return line
 
 
+def _broadcast_log_count(data, category):
+    """Per-user list length, falling back to the stored summary count.
+
+    Broadcasts sent before per-user logging existed have counts but no IDs.
+    """
+    ids = data.get(f"{category}_ids") or []
+    if ids:
+        return len(ids)
+    return max(0, int(data.get(category) or 0))
+
+
 def broadcast_log_summary_text(data):
     cancelled = data.get("status") == "cancelled"
     title = (
@@ -4010,9 +4021,9 @@ def broadcast_log_summary_text(data):
         f"👥 <b>Audience:</b> "
         f"{broadcast_audience_label(data.get('audience'))} "
         f"({data.get('total', 0):,}){media_line}\n\n"
-        f"✅ <b>Sent:</b> {len(data.get('sent_ids') or []):,}\n"
-        f"🚫 <b>Blocked:</b> {len(data.get('blocked_ids') or []):,}\n"
-        f"❌ <b>Failed:</b> {len(data.get('failed_ids') or []):,}\n"
+        f"✅ <b>Sent:</b> {_broadcast_log_count(data, 'sent'):,}\n"
+        f"🚫 <b>Blocked:</b> {_broadcast_log_count(data, 'blocked'):,}\n"
+        f"❌ <b>Failed:</b> {_broadcast_log_count(data, 'failed'):,}\n"
         f"⏱ <b>Time:</b> {broadcast_elapsed_text(data.get('elapsed'))}\n\n"
         "Tap a button to see the users."
     )
@@ -4025,13 +4036,20 @@ def broadcast_log_category_text(data, category):
         "failed": "❌ Failed",
     }
     ids = data.get(f"{category}_ids") or []
+    count = _broadcast_log_count(data, category)
     lines = [
         f"📣 <b>Broadcast — {titles[category]}</b>",
-        f"Users: <b>{len(ids):,}</b>",
+        f"Users: <b>{count:,}</b>",
         "",
     ]
     if not ids:
-        lines.append("No users in this category.")
+        if count:
+            lines.append(
+                "Per-user details were not stored for this broadcast "
+                "(it was sent before user-level logging was added)."
+            )
+        else:
+            lines.append("No users in this category.")
         return "\n".join(lines)
     info = data.get("user_info") or {}
     errors = data.get("failed_errors") or {}
@@ -4042,9 +4060,9 @@ def broadcast_log_category_text(data, category):
 
 
 def broadcast_log_buttons(token, data):
-    sent = len(data.get("sent_ids") or [])
-    blocked = len(data.get("blocked_ids") or [])
-    failed = len(data.get("failed_ids") or [])
+    sent = _broadcast_log_count(data, "sent")
+    blocked = _broadcast_log_count(data, "blocked")
+    failed = _broadcast_log_count(data, "failed")
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
@@ -4095,6 +4113,9 @@ def build_broadcast_log_data(token, session, job, status, elapsed):
         "status": status,
         "audience": session.get("audience"),
         "total": session.get("target_count", 0),
+        "sent": job.get("sent", 0),
+        "blocked": job.get("blocked", 0),
+        "failed": job.get("failed", 0),
         "sent_ids": list(job.get("sent_ids") or []),
         "blocked_ids": list(job.get("blocked_ids") or []),
         "failed_ids": list(job.get("failed_ids") or []),
@@ -4129,6 +4150,9 @@ async def load_broadcast_log(token):
         "status": doc.get("status"),
         "audience": doc.get("audience"),
         "total": doc.get("total", 0),
+        "sent": doc.get("sent", 0),
+        "blocked": doc.get("blocked", 0),
+        "failed": doc.get("failed", 0),
         "sent_ids": doc.get("sent_ids") or [],
         "blocked_ids": doc.get("blocked_ids") or [],
         "failed_ids": doc.get("failed_ids") or [],
@@ -5188,6 +5212,23 @@ other_group_message_filter = filters.create(_other_group_message_filter)
 other_group_callback_filter = filters.create(_other_group_callback_filter)
 
 
+def _is_broadcast_log_callback(callback_query):
+    """True for the Sent/Blocked/Failed buttons on a broadcast summary.
+
+    Those summaries live in the link-log chat (a group), so the group guards
+    would otherwise stop the callback before the ``bclog:`` handler runs.
+    """
+    data = getattr(callback_query, "data", "") or ""
+    if not data.startswith("bclog:"):
+        return False
+    chat = getattr(getattr(callback_query, "message", None), "chat", None)
+    return (
+        LINK_LOG_ID is not None
+        and chat is not None
+        and chat.id == LINK_LOG_ID
+    )
+
+
 # The bot only works in PM. The audit chat is the sole exception and answers
 # only the owner's /user_info. Every other group is completely silent.
 @app.on_message(audit_chat_filter, group=-3)
@@ -5216,11 +5257,18 @@ async def group_silence_guard(client, message):
 
 @app.on_callback_query(audit_chat_filter, group=-3)
 async def audit_chat_callback_guard(client, callback_query):
+    # Broadcast summaries are posted to the link-log chat; their category
+    # buttons must reach the bclog handler in group 0 instead of being
+    # silently swallowed by this guard.
+    if _is_broadcast_log_callback(callback_query):
+        return
     raise StopPropagation
 
 
 @app.on_callback_query(other_group_callback_filter, group=-3)
 async def group_callback_silence_guard(client, callback_query):
+    if _is_broadcast_log_callback(callback_query):
+        return
     raise StopPropagation
 
 
