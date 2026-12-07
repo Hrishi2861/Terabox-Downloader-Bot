@@ -216,9 +216,6 @@ if len(USER_SESSION_INDEXING) == 0:
 
 user_index = None
 
-user_cooldowns = {}
-COOLDOWN_SECONDS = 90
-
 FREE_DAILY_TERABOX = 10
 FREE_DAILY_RANDOM = 10
 FREE_DAILY_SEARCH = 10
@@ -227,10 +224,10 @@ FREE_FOLDER_MAX_FILES = 20
 SUBSCRIPTION_DAYS = 30
 
 # Telegram can temporarily rate-limit rapid folder uploads. Keep media sends
-# sequential across jobs, leave a short gap between them, and retry the same
-# operation for the full duration requested by Telegram instead of counting
-# that file as failed.
-TELEGRAM_MEDIA_DELAY = float(os.environ.get("TELEGRAM_MEDIA_DELAY", "1.0"))
+# sequential across jobs and retry the same operation for the full duration
+# requested by Telegram instead of counting that file as failed. No artificial
+# gap is inserted between sends (TELEGRAM_MEDIA_DELAY defaults to 0).
+TELEGRAM_MEDIA_DELAY = float(os.environ.get("TELEGRAM_MEDIA_DELAY", "0"))
 telegram_media_lock = asyncio.Lock()
 telegram_last_media_send = 0.0
 
@@ -7416,18 +7413,6 @@ async def handle_message(client: Client, message: Message):
     if not url:
         await message.reply_text(t(user_id, "invalid_link"))
         return
-
-    if user_id != OWNER_ID and not is_premium(user_id):
-        now = time.time()
-        last_request = user_cooldowns.get(user_id, 0)
-        if now - last_request < COOLDOWN_SECONDS:
-            remaining = int(COOLDOWN_SECONDS - (now - last_request))
-            reply = await message.reply_text(
-                t(user_id, "cooldown", remaining=remaining)
-            )
-            await message.delete()
-            asyncio.create_task(delayed_delete(reply, remaining))
-            return
 
     # A new link supersedes any folder menu still waiting for a choice.
     await close_pending_folder_sessions(client, user_id)
