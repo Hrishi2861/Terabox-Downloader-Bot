@@ -6430,6 +6430,10 @@ async def upload_local_file(client, message, user_id, file_path, display_name,
         )
 
     async def send_photo_file(path, part_caption):
+        # Pyrogram's send_photo only wraps str/BytesIO into InputMediaPhoto.
+        # A pathlib.Path is treated as an InputMedia object and crashes on
+        # `.write`, which made every image fall back to a document upload.
+        path = str(path)
         kwargs = dict(caption=part_caption, progress=upload_progress)
         try:
             if USER_SESSION_STRING:
