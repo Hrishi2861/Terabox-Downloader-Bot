@@ -24,7 +24,7 @@ from pyrogram.errors import (
     FloodWait, InputUserDeactivated, MessageNotModified, PeerIdInvalid,
     UserIsBlocked,
 )
-from pymongo import MongoClient, UpdateOne
+from pymongo import MongoClient, ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
 from pyrogram.enums import MessagesFilter
 import time
@@ -638,10 +638,15 @@ def get_user_usage(user_id, day=None):
 
 
 def reserve_daily_usage(user_id, kind, limit):
-    """Atomically reserve one daily use. Returns (ok, ist_date)."""
+    """Atomically reserve one daily use.
+
+    Returns ``(ok, ist_date, used_after)``. ``used_after`` is the exact counter
+    value produced by *this* reservation, so callers can show the correct
+    "uses left" number even when several links are processed at the same time.
+    """
     day = ist_today()
     if usage_col is None:
-        return None, day
+        return None, day, None
     key = f"{user_id}:{day}"
     try:
         try:
@@ -665,14 +670,20 @@ def reserve_daily_usage(user_id, kind, limit):
             {"_id": key, kind: {"$exists": False}},
             {"$set": {kind: 0}},
         )
-        result = usage_col.update_one(
+        doc = usage_col.find_one_and_update(
             {"_id": key, kind: {"$lt": limit}},
             {"$inc": {kind: 1}},
+            projection={kind: 1},
+            return_document=ReturnDocument.AFTER,
         )
-        return result.modified_count == 1, day
+        if doc is None:
+            return False, day, None
+        used = int(doc.get(kind, 0))
+        logger.info(f"Daily {kind} reserved for {user_id}: {used}/{limit}")
+        return True, day, used
     except Exception as e:
         logger.error(f"Could not reserve {kind} usage for {user_id}: {e}")
-        return None, day
+        return None, day, None
 
 
 def refund_daily_usage(user_id, kind, day):
@@ -750,11 +761,27 @@ async def send_daily_limit(client, message, user_id, kind):
     )
 
 
-async def send_quota_note(client, message, user_id, kind):
-    remaining = remaining_daily_usage(user_id)[kind]
+async def send_quota_note(client, message, user_id, kind, used=None):
+    fresh = remaining_daily_usage(user_id)[kind]
+    if used is None:
+        remaining = fresh
+    else:
+        limit = {
+            "terabox": FREE_DAILY_TERABOX,
+            "random": FREE_DAILY_RANDOM,
+            "search": FREE_DAILY_SEARCH,
+        }[kind]
+        # Never claim more uses left than this reservation itself implies.
+        # That keeps the number honest when two links finish concurrently or
+        # a read briefly lags behind the reservation.
+        remaining = min(fresh, max(0, limit - used))
     note = await client.send_message(
         message.chat.id,
         t(user_id, "quota_left", remaining=remaining, reset=time_until_reset())
+    )
+    logger.info(
+        f"Quota note sent to {user_id}: {kind} remaining={remaining} "
+        f"(used_after={used})"
     )
     asyncio.create_task(delayed_delete(note, 30))
 
@@ -2418,6 +2445,7 @@ async def random_video(client: Client, message: Message):
     user_id = message.from_user.id
     privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
     reserved_day = None
+    reserved_used = None
 
     pipeline = [{"$sample": {"size": 1}}]
     result = list(videos_col.aggregate(pipeline))
@@ -2426,7 +2454,7 @@ async def random_video(client: Client, message: Message):
         return
 
     if not privileged:
-        reserved, reserved_day = reserve_daily_usage(
+        reserved, reserved_day, reserved_used = reserve_daily_usage(
             user_id, "random", FREE_DAILY_RANDOM
         )
         if reserved is None:
@@ -2460,7 +2488,7 @@ async def random_video(client: Client, message: Message):
     asyncio.create_task(delayed_delete(warn, 600))
     await message.delete()
     if reserved_day:
-        await send_quota_note(client, message, user_id, "random")
+        await send_quota_note(client, message, user_id, "random", reserved_used)
 
 @app.on_message(filters.command("search"))
 async def search_files(client: Client, message: Message):
@@ -2489,8 +2517,9 @@ async def search_files(client: Client, message: Message):
     user_id = message.from_user.id
     privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
     reserved_day = None
+    reserved_used = None
     if not privileged:
-        reserved, reserved_day = reserve_daily_usage(
+        reserved, reserved_day, reserved_used = reserve_daily_usage(
             user_id, "search", FREE_DAILY_SEARCH
         )
         if reserved is None:
@@ -2532,7 +2561,7 @@ async def search_files(client: Client, message: Message):
     except Exception as e:
         logger.warning(f"Could not delete search command message: {e}")
     if reserved_day:
-        await send_quota_note(client, message, user_id, "search")
+        await send_quota_note(client, message, user_id, "search", reserved_used)
 
 @app.on_callback_query(filters.regex(r"^search:"))
 async def search_callback(client: Client, callback_query):
@@ -7329,7 +7358,7 @@ async def start_folder_download(client, callback_query, session, files):
                 parse_mode=None,
             )
             return
-        reserved, reserved_day = reserve_daily_usage(
+        reserved, reserved_day, _reserved_used = reserve_daily_usage(
             uid, "folder", FREE_DAILY_FOLDERS
         )
         if reserved is None:
@@ -7592,8 +7621,9 @@ async def handle_message(client: Client, message: Message):
     else:
         privileged = user_id == OWNER_ID or premium_state(user_id)["active"]
         reserved_day = None
+        reserved_used = None
         if not privileged:
-            reserved, reserved_day = reserve_daily_usage(
+            reserved, reserved_day, reserved_used = reserve_daily_usage(
                 user_id, "terabox", FREE_DAILY_TERABOX
             )
             if reserved is None:
@@ -7660,7 +7690,9 @@ async def handle_message(client: Client, message: Message):
             await message.reply_text(t(user_id, "download_failed"))
         else:
             if reserved_day:
-                await send_quota_note(client, message, user_id, "terabox")
+                await send_quota_note(
+                    client, message, user_id, "terabox", reserved_used
+                )
             if result.get("pm_msgs"):
                 await record_delivery(
                     client, user_id, url, False,
