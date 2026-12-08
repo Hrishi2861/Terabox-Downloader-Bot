@@ -2844,11 +2844,17 @@ def _require_owner(message):
 MAINTENANCE_TEXT = (
     "🛠 <b>Maintenance mode</b>\n\n"
     "Bot is under maintenance, please be patient. "
-    "Join our Discussion group for any recent updates."
+    "Join our Discussion group for any recent updates.\n\n"
+    "✅ <b>/random</b> and <b>/search</b> are still available."
 )
 MAINTENANCE_GROUP_URL = "https://t.me/jetmirrorchatz"
 ACCESS_CALLBACK_ON = "access:on"
 ACCESS_CALLBACK_OFF = "access:off"
+
+# These features read only from MongoDB (no Terabox/API calls), so they keep
+# working while the bot is in maintenance mode.
+MAINTENANCE_ALLOWED_COMMANDS = {"random", "search"}
+MAINTENANCE_ALLOWED_CALLBACK_PREFIXES = ("search:",)
 
 BOT_ACCESS_ENABLED = True
 
@@ -2923,7 +2929,8 @@ def access_status_text():
     else:
         state = (
             "🚫 <b>OFF</b> — only you (the owner) can use the bot. "
-            "Premium users are blocked too."
+            "Premium users are blocked too.\n"
+            "<i>/random and /search remain available for everyone.</i>"
         )
     return (
         "🔐 <b>Bot access control</b>\n\n"
@@ -2946,9 +2953,24 @@ private_message_filter = filters.create(_private_message_filter)
 private_callback_filter = filters.create(_private_callback_filter)
 
 
+def _message_command(message) -> str:
+    """Return the lowercase command name without slash or @bot suffix."""
+    text = (getattr(message, "text", None) or getattr(message, "caption", None) or "")
+    text = text.lstrip()
+    if not text.startswith("/"):
+        return ""
+    name = text[1:].split(None, 1)[0] if len(text) > 1 else ""
+    return name.split("@", 1)[0].lower()
+
+
+def _allowed_during_maintenance(message) -> bool:
+    """True for the few commands that stay usable in maintenance mode."""
+    return _message_command(message) in MAINTENANCE_ALLOWED_COMMANDS
+
+
 @app.on_message(private_message_filter, group=-4)
 async def bot_access_message_guard(client, message):
-    """When access is OFF, block every non-owner in PM."""
+    """When access is OFF, block every non-owner in PM but keep /random and /search."""
     touch_user(getattr(message, "from_user", None))
     if BOT_ACCESS_ENABLED:
         return
@@ -2956,6 +2978,8 @@ async def bot_access_message_guard(client, message):
     if user is not None and user.id == OWNER_ID:
         return
     if getattr(message, "service", None):
+        return
+    if _allowed_during_maintenance(message):
         return
     try:
         await message.reply_text(
@@ -2970,12 +2994,15 @@ async def bot_access_message_guard(client, message):
 
 @app.on_callback_query(private_callback_filter, group=-4)
 async def bot_access_callback_guard(client, callback_query):
-    """When access is OFF, block every non-owner button press in PM."""
+    """When access is OFF, block non-owner buttons but keep search pagination."""
     touch_user(getattr(callback_query, "from_user", None))
     if BOT_ACCESS_ENABLED:
         return
     user = getattr(callback_query, "from_user", None)
     if user is not None and user.id == OWNER_ID:
+        return
+    data = getattr(callback_query, "data", None) or ""
+    if data.startswith(MAINTENANCE_ALLOWED_CALLBACK_PREFIXES):
         return
     try:
         await callback_query.answer(

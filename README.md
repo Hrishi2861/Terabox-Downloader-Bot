@@ -143,8 +143,9 @@ links or replies to normal messages in groups.
 - `/access` opens the maintenance switch with On/Off buttons (the active
   setting is marked with ✅). When it is Off, everyone except the owner —
   including premium and dump users — receives a maintenance notice with a
-  link to the discussion group. The setting is stored in MongoDB and
-  survives restarts.
+  link to the discussion group. `/random` and `/search` stay available for
+  everyone in maintenance mode because they only read from MongoDB and never
+  call Terabox. The setting is stored in MongoDB and survives restarts.
 - `/broadcast` starts an owner-only broadcast composer. Pick an audience
   (`All users`, `Premium`, `Free`, or custom user IDs), optionally attach a
   photo or video, choose HTML or Markdown, send the message text (or caption),
