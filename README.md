@@ -106,7 +106,9 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
 - Folder links are detected automatically. Every Terabox link is preflighted
   against the download API's `/api` endpoint: single-file links stream from
   `/download` exactly as before, while folder links are expanded and all
-  downloadable files are sent. Folder files are queued in aria2 together
+  downloadable files are sent. When the API reports an account breaker or
+  hard hold (`breaker: true` or a long `retry_after`), the bot surfaces that
+  message immediately instead of retrying. Folder files are queued in aria2 together
   (up to 8 concurrent downloads) instead of one at a time, and in *Single
   files* mode each file is sent as soon as its own download finishes. Media
   sends are spaced out and automatically retried on `FloodWait`, so large
