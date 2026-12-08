@@ -5731,6 +5731,16 @@ def _is_retryable_preflight(info):
     if not isinstance(info, dict):
         return False
     if info.get("retryable") is True:
+        # The API's account breaker or hard hold already parked TeraBox. The
+        # next attempt cannot succeed, so surface the message immediately
+        # instead of adding 20s of local retries on top.
+        if info.get("breaker") is True or info.get("hold") is True:
+            return False
+        try:
+            if float(info.get("retry_after") or 0) > PREFLIGHT_RETRY_MAX_API_SECONDS:
+                return False
+        except (TypeError, ValueError):
+            pass
         return True
     message = str(info.get("message") or "").lower()
     return any(
