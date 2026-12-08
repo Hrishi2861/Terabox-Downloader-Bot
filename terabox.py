@@ -5388,6 +5388,10 @@ async def update_status_message(status_message, text):
             )
         else:
             await status_message.edit_text(text)
+    except MessageNotModified:
+        # Progress text often rounds to the same value on consecutive polls.
+        # That is not an error and must not spam the log.
+        pass
     except Exception as e:
         logger.error(f"Failed to update status message: {e}")
 
@@ -6055,7 +6059,14 @@ async def download_with_aria2(url, status_message, user_id, first_name,
             )
             return None
 
-        if progress == 0 and download.completed_length == 0:
+        if (
+            status == "active"
+            and progress == 0
+            and download.completed_length == 0
+        ):
+            # Only an *active* aria2 transfer can be genuinely stalled.
+            # Anything beyond max-concurrent-downloads (8) waits in the queue
+            # and legitimately reports zero bytes, so do not cancel it.
             if stuck_start_time is None:
                 stuck_start_time = time.time()
             elif time.time() - stuck_start_time > 120:
@@ -6069,7 +6080,14 @@ async def download_with_aria2(url, status_message, user_id, first_name,
         else:
             stuck_start_time = None
 
-        if download.total_length:
+        if status == "waiting":
+            status_text = (
+                f"┏ ғɪʟᴇɴᴀᴍᴇ: {display_name}\n"
+                f"┠ sᴛᴀᴛᴜs: ⏳ Queued — waiting for a free aria2 slot\n"
+                f"┠ ᴇɴɢɪɴᴇ: <b><u>Aria2c v1.37.0</u></b>\n"
+                f"┖ ᴜsᴇʀ: <a href='tg://user?id={user_id}'>{first_name}</a> | ɪᴅ: {user_id}\n"
+            )
+        elif download.total_length:
             status_text = (
                 f"┏ ғɪʟᴇɴᴀᴍᴇ: {display_name}\n"
                 f"┠ [{'★' * int(progress / 10)}{'☆' * (10 - int(progress / 10))}] {progress:.2f}%\n"
