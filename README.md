@@ -80,18 +80,16 @@ groups are ignored completely, except `/user_info` in the premium audit chat.
   immediately.” (pluralised for folders). Only the most recent link has a
   working prompt; sending another link deletes it. The prompt is persisted
   in MongoDB, so it still appears if the bot restarts.
-- When `LINK_LOG_ID` is set, the bot reports every handled Terabox link to
-  that group/channel after delivery, including links that fail with an API
-  error (rate limits, drag/drop failures, timeouts) or are cancelled. Each
-  entry contains the link, the user's first name and `tg://user?id=…` link,
-  the filename, the total size, the type (`file`, `folder`, or `unknown` when
-  the API never returned usable metadata) and a `Done: ✅ Yes` /
-  `Done: ❌ No` status. Successful entries
-  also get an **Open in Dump** button linking the dumped message (for folders,
-  the first dumped file), plus a visible dump link in the message body as a
-  fallback for clients that do not render inline buttons. The Terabox URL in
-  each log is shown in monospace, so tapping it copies the link to the
-  clipboard.
+- When `LINK_LOG_ID` is set, the bot reports every Terabox link to that
+  group/channel as soon as the user submits it: the entry appears immediately
+  as `⏳ In progress` with a single **Open Link** button. When the download
+  finishes or fails, that same message is edited with the filename, the total
+  size, the type (`file`, `folder`, or `unknown` when the API never returned
+  usable metadata) and a `Done: ✅ Yes` / `Done: ❌ No` status. The
+  **Open in Dump** button is added when a dumped message exists (for folders,
+  the first dumped file), so the finished entry has two buttons: **Open in
+  Dump** and **Open Link**. The Terabox URL in each log is shown in monospace,
+  so tapping it copies the link to the clipboard.
 - While a link is downloading or uploading, the live status message carries a
   red **❌ Cancel** button. Pressing it stops the aria2 download or aborts the
   Telegram upload, removes partial files, refunds the daily quota slot and
@@ -203,7 +201,7 @@ kept, and the log chat receives one notification with a copy-paste
 - `USER_SESSION_STRING`: Pyrogram Session String For 4GB Upload, also add this var for better Uploading Speeds. `Str`
 - `DOWNLOAD_API`: Base URL of your Terabox download API, e.g. `http://your-server:8000` (the bot uses `/api` to detect files/folders and `/download?url=...` for single-file streams). `Str`
 - `PREMIUM_INFO_ID`: Numeric chat ID (e.g. `-1001234567890`) of the owner-only premium audit chat. It receives premium activation, renewal, removal and expiry events only. It is the only group where the bot replies, and only to the owner's `/user_info`. Leave empty to disable premium logs. `Int`
-- `LINK_LOG_ID`: Numeric chat ID (e.g. `-1001234567890`) or public `@channelusername` of the group/channel that receives a log for every handled Terabox link after delivery. The bot must be a member with permission to post there. Successful entries include an inline button to the dumped file. Leave empty to disable link logging. `Int` or `Str`
+- `LINK_LOG_ID`: Numeric chat ID (e.g. `-1001234567890`) or public `@channelusername` of the group/channel that receives a log for every Terabox link. The bot must be a member with permission to post and edit there. The entry is posted as soon as the link is submitted (`⏳ In progress` with an **Open Link** button) and the same message is edited with the result plus an **Open in Dump** button when a dumped message exists. Leave empty to disable link logging. `Int` or `Str`
 - `TELEGRAM_MEDIA_DELAY`: Optional. Minimum seconds between Telegram media sends/copies, defaults to `1.0`. Folder uploads retry automatically on `FloodWait` instead of marking files as failed. `Float`
 - `UPLOAD_POOL_SIZE`: Optional. Media sessions opened per file upload, defaults to `8`. More sessions mean more in-flight 512 KiB parts; beyond ~8 the DC link saturates. `Int`
 - `UPLOAD_WORKERS_PER_SESSION`: Optional. Concurrent parts per session, defaults to `4`. `Int`

@@ -864,64 +864,126 @@ def folder_size_text(info):
     return info.get("size") or "Unknown"
 
 
-async def send_link_log(client, user_id, first_name, url, is_folder,
-                        size_text, done, dump_msgs=None, filename=None):
-    """Report a handled Terabox link to LINK_LOG_ID after delivery."""
-    if LINK_LOG_ID is None:
-        return
-
+def _link_log_text(user_id, first_name, url, is_folder, size_text, done,
+                   filename=None):
+    """Build the link-log body. ``done is None`` means still in progress."""
     name = escape(str(first_name or "User"))
     user_link = f"tg://user?id={user_id}"
     safe_url = escape(str(url))
+
+    # Keep the labels bold so the log is easy to scan. The Terabox URL uses
+    # <code> so a tap copies it to the clipboard instead of opening a browser.
+    lines = [
+        f'<b>🔗 Link:</b> <code>{safe_url}</code>',
+        f'<b>👤 By:</b> <a href="{user_link}">{name}</a>',
+        f'<b>🆔 ID/UserLink:</b> <a href="{user_link}">{user_link}</a>',
+    ]
+    if done is None:
+        lines.append("<b>⏳ Status:</b> In progress")
+        return "\n".join(lines)
+
     if is_folder is None:
         kind = "unknown"
     else:
         kind = "folder" if is_folder else "file"
     status_icon = "✅" if done else "❌"
     status_text = "Yes" if done else "No"
-
-    dump_link = None
-    if done and dump_msgs:
-        dump_link = await dump_message_link(client, dump_msgs[0])
-
-    # Keep the labels bold so the log is easy to scan. The Terabox URL uses
-    # <code> so a tap copies it to the clipboard instead of opening a browser.
-    # The dump link is also written into the body as a fallback: some mobile
-    # clients occasionally fail to render the inline URL button even though
-    # desktop shows it.
-    lines = [
-        f'<b>🔗 Link:</b> <code>{safe_url}</code>',
-        f'<b>👤 By:</b> <a href="{user_link}">{name}</a>',
-        f'<b>🆔 ID/UserLink:</b> <a href="{user_link}">{user_link}</a>',
+    lines.extend([
         f"<b>📄 Filename:</b> {escape(str(filename or 'Unknown'))}",
         f"<b>📦 Size:</b> {escape(str(size_text or 'Unknown'))}",
         f"<b>📁 Type:</b> {kind}",
         f"<b>{status_icon} Done:</b> {status_text}",
-    ]
-    if dump_link:
-        lines.append(f'<b>📥 Dump:</b> <a href="{dump_link}">Open in dump</a>')
+    ])
+    return "\n".join(lines)
 
-    reply_markup = None
-    if dump_link:
-        reply_markup = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(
-                "📥 Open in Dump",
-                url=dump_link,
-                style=ButtonStyle.SUCCESS
-            )]]
-        )
 
+def _link_log_keyboard(url, dump_link=None):
+    """Always offer the share link; add the dump button once it exists."""
+    row = []
+    if dump_link:
+        row.append(InlineKeyboardButton(
+            "📥 Open in Dump",
+            url=dump_link,
+            style=ButtonStyle.SUCCESS
+        ))
+    row.append(InlineKeyboardButton(
+        "🔗 Open Link",
+        url=str(url),
+        style=ButtonStyle.PRIMARY
+    ))
+    return InlineKeyboardMarkup([row])
+
+
+async def send_link_log_start(client, user_id, first_name, url):
+    """Post the in-progress entry as soon as a user submits a link."""
+    if LINK_LOG_ID is None:
+        return None
     try:
-        await telegram_call_with_flood_retry(
+        return await telegram_call_with_flood_retry(
             lambda: client.send_message(
                 LINK_LOG_ID,
-                "\n".join(lines),
+                _link_log_text(user_id, first_name, url, None, None, None),
                 parse_mode=ParseMode.HTML,
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
-                reply_markup=reply_markup,
+                reply_markup=_link_log_keyboard(url),
             ),
             "sending the link log",
         )
+    except Exception as e:
+        logger.warning(f"Could not send link log for {url}: {e}")
+        return None
+
+
+async def send_link_log(client, user_id, first_name, url, is_folder,
+                        size_text, done, dump_msgs=None, filename=None,
+                        log_message=None):
+    """Finish a link-log entry, editing the in-progress message when given."""
+    if LINK_LOG_ID is None:
+        return
+
+    dump_link = None
+    if dump_msgs:
+        # A partial folder can fail overall yet still have dumped files, so
+        # expose the dump whenever there is something to open.
+        dump_link = await dump_message_link(client, dump_msgs[0])
+
+    text = _link_log_text(
+        user_id, first_name, url, is_folder, size_text, done, filename
+    )
+    keyboard = _link_log_keyboard(url, dump_link)
+
+    def send_new():
+        return client.send_message(
+            LINK_LOG_ID,
+            text,
+            parse_mode=ParseMode.HTML,
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+            reply_markup=keyboard,
+        )
+
+    if log_message is not None:
+        try:
+            await telegram_call_with_flood_retry(
+                lambda: log_message.edit_text(
+                    text,
+                    parse_mode=ParseMode.HTML,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                    reply_markup=keyboard,
+                ),
+                "editing the link log",
+            )
+            return
+        except MessageNotModified:
+            return
+        except Exception as e:
+            # The in-progress message may have been deleted or is no longer
+            # editable; send a fresh entry so the result is never lost.
+            logger.warning(
+                f"Could not edit link log for {url}: {e}; sending a new one"
+            )
+
+    try:
+        await telegram_call_with_flood_retry(send_new, "sending the link log")
     except Exception as e:
         logger.warning(f"Could not send link log for {url}: {e}")
 
@@ -5541,6 +5603,23 @@ async def close_folder_session(token, client=None, notify=False):
         except Exception as e:
             logger.warning(f"Could not send folder cancellation notice: {e}")
 
+    # Close the in-progress link-log entry: a menu that expired or was
+    # superseded never produced a download, so it must not stay "In progress".
+    log_message = session.get("log_message")
+    if log_message is not None:
+        info = session.get("info") or {}
+        await send_link_log(
+            client or app,
+            session.get("user_id"),
+            session.get("first_name"),
+            session.get("url"),
+            True,
+            folder_size_text(info),
+            False,
+            filename=info.get("filename"),
+            log_message=log_message,
+        )
+
 
 async def close_pending_folder_sessions(client, user_id):
     """Close menus still waiting for a choice when the user sends a new link."""
@@ -7444,6 +7523,7 @@ async def start_folder_download(client, callback_query, session, files):
     url = session["url"]
     first_name = session["first_name"]
     skipped = session.get("skipped", 0)
+    log_message = session.get("log_message")
 
     privileged = uid == OWNER_ID or premium_state(uid)["active"]
     reserved_day = None
@@ -7521,6 +7601,7 @@ async def start_folder_download(client, callback_query, session, files):
             client, uid, first_name, url, True,
             folder_size_text(selected_info), False,
             filename=info.get("filename"),
+            log_message=log_message,
         )
         return
     except Exception as e:
@@ -7550,6 +7631,7 @@ async def start_folder_download(client, callback_query, session, files):
         folder_size_text(selected_info), folder_done,
         (folder_result or {}).get("dump_msgs") or [],
         filename=info.get("filename"),
+        log_message=log_message,
     )
     try:
         await status_message.delete()
@@ -7604,6 +7686,13 @@ async def handle_message(client: Client, message: Message):
     # A new link supersedes any folder menu still waiting for a choice.
     await close_pending_folder_sessions(client, user_id)
 
+    # Report the link immediately, before the API call, so the links log shows
+    # "In progress" as soon as the user submits it. This same message is edited
+    # with the final result (and the dump button) later.
+    link_log_message = await send_link_log_start(
+        client, user_id, message.from_user.first_name, url
+    )
+
     task = TaskControl(user_id)
     status_message = await message.reply_text(
         t(user_id, "sending_media"),
@@ -7647,6 +7736,7 @@ async def handle_message(client: Client, message: Message):
         await send_link_log(
             client, user_id, message.from_user.first_name, url,
             None, "Unknown", False,
+            log_message=link_log_message,
         )
         return
 
@@ -7664,6 +7754,7 @@ async def handle_message(client: Client, message: Message):
             folder_size_text(info) if info.get("isdir") else info.get("size") or "Unknown",
             False,
             filename=info.get("filename"),
+            log_message=link_log_message,
         )
         return
 
@@ -7688,6 +7779,7 @@ async def handle_message(client: Client, message: Message):
                 client, user_id, message.from_user.first_name, url,
                 True, folder_size_text(info), False,
                 filename=info.get("filename"),
+                log_message=link_log_message,
             )
             return
 
@@ -7705,6 +7797,7 @@ async def handle_message(client: Client, message: Message):
             "task": task,
             "message": status_message,
             "link_message": message,
+            "log_message": link_log_message,
             "chat_id": message.chat.id,
             "last_activity": time.time(),
         }
@@ -7740,6 +7833,7 @@ async def handle_message(client: Client, message: Message):
                     client, user_id, message.from_user.first_name, url,
                     False, info.get("size") or "Unknown", False,
                     filename=info.get("filename"),
+                    log_message=link_log_message,
                 )
                 return
             if not reserved:
@@ -7754,6 +7848,7 @@ async def handle_message(client: Client, message: Message):
                     client, user_id, message.from_user.first_name, url,
                     False, info.get("size") or "Unknown", False,
                     filename=info.get("filename"),
+                    log_message=link_log_message,
                 )
                 return
 
@@ -7780,6 +7875,7 @@ async def handle_message(client: Client, message: Message):
                 client, user_id, message.from_user.first_name, url,
                 False, info.get("size") or "Unknown", False,
                 filename=info.get("filename"),
+                log_message=link_log_message,
             )
             return
         except Exception as e:
@@ -7808,6 +7904,7 @@ async def handle_message(client: Client, message: Message):
             info.get("size") or "Unknown", single_done,
             result.get("dump_msgs") or [],
             filename=info.get("filename"),
+            log_message=link_log_message,
         )
 
     release_task(task, status_message)
